@@ -56,6 +56,7 @@ const brandSeason = document.getElementById('brand-season');
 const seasonPopover = document.getElementById('season-popover');
 const seasonOpts = [...document.querySelectorAll('.season-opt')];
 const btnKunpeng = document.getElementById('btn-kunpeng');
+const btnParticles = document.getElementById('btn-particles');
 const btnMic = document.getElementById('btn-mic');
 const micMeter = document.getElementById('mic-meter');
 const btnReset = document.getElementById('btn-reset');
@@ -127,6 +128,7 @@ const atmosphere = new InkAtmosphere(atmosphereCanvas);
 let hasEntered = false;
 let autoRoam = false;
 let freeWalk = false;
+let particleFloat = false;
 let hintDismissed = false;
 let hudHidden = false;
 let toastTimer = null;
@@ -203,6 +205,21 @@ function setFreeWalk(enabled, silent = false) {
     if (!silent) {
       showToast('已切回畫卷模式・維持完整山水構圖');
     }
+  }
+}
+
+function setParticleFloatMode(enabled, silent = false) {
+  particleFloat = Boolean(enabled);
+  engine.setParticleFloat(particleFloat);
+  atmosphere.setSoundMotesEnabled(particleFloat);
+  btnParticles.classList.toggle('active', particleFloat);
+  btnParticles.setAttribute('aria-pressed', String(particleFloat));
+  if (!silent) {
+    showToast(
+      particleFloat
+        ? '聲動浮粒已啟・3D 山水顆粒子隨配樂與人聲浮動'
+        : '已關閉聲動浮粒・山水收束回清晰畫卷'
+    );
   }
 }
 
@@ -497,6 +514,8 @@ window.addEventListener('keydown', (e) => {
   } else if (lower === 'k') {
     const res = atmosphere.summonKunPeng();
     showToast(res === 'transform' ? '北冥有魚，化而為鵬' : '遠岫飛鴻・乘風而起');
+  } else if (lower === 'p') {
+    setParticleFloatMode(!particleFloat);
   } else if (lower === 'h') {
     toggleHudVisibility();
   } else if (lower === 'i') {
@@ -551,6 +570,10 @@ seasonOpts.forEach((btn) => {
 btnKunpeng.addEventListener('click', () => {
   const res = atmosphere.summonKunPeng();
   showToast(res === 'transform' ? '北冥有魚，化而為鵬' : '遠岫飛鴻・乘風而起');
+});
+
+btnParticles.addEventListener('click', () => {
+  setParticleFloatMode(!particleFloat);
 });
 
 btnMic.addEventListener('click', async () => {
@@ -699,11 +722,13 @@ function tick(now) {
     ? 1 + clamp(renderPush, -0.18, 0.3) * 0.22
     : 1 + clamp(renderPush, -0.14, 0.38) * 0.42;
 
-  // 7. 繪製雙層 3D 高斯潑濺
+  // 7. 繪製雙層 3D 高斯潑濺（含可開關的 GPU 聲動顆粒浮動）
   const picked = engine.render(yaw, renderPitch, renderPush, {
     strafe,
     elevate,
     zoomMul,
+    dt,
+    sound: audioState,
   });
 
   // 8. 繪製水墨雲霧、聲動水波紋路、水面漣漪、四時粒子與鯤鵬（入畫後全速運轉）

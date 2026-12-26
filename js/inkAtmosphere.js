@@ -177,6 +177,20 @@ export class InkAtmosphere {
       wakeTimer: 0,
     };
 
+    // 聲動墨塵浮粒（140 顆多層次松煙墨粒、宣白微光與極淡桃紅花塵，隨 24 段頻譜浮升盤旋）
+    this.soundMotesEnabled = false;
+    this.soundMotesFade = 0;
+    this.soundMotes = Array.from({ length: 140 }, (_, i) => ({
+      x: Math.random(),
+      y: Math.random(),
+      depth: 0.35 + (i / 140) * 0.65,
+      size: 1.5 + Math.random() * 3.4,
+      phase: Math.random() * Math.PI * 2,
+      bandIdx: i % 24,
+      baseSpeedY: 0.018 + Math.random() * 0.03,
+      tone: i % 7 === 0 ? 'blossom' : i % 3 === 0 ? 'light' : 'ink',
+    }));
+
     // 鯤鵬四階段狀態機：'kun' (巨鯤游淵) -> 'breach' (破水躍空) -> 'morph' (墨粒幻化) -> 'peng' (垂天凌雲)
     this.myth = {
       phase: 'kun',
@@ -576,11 +590,93 @@ export class InkAtmosphere {
       }
     }
 
-    // 9. 四時微粒子（煙雨／春花／秋楓／冬雪）
+    // 9. 聲動浮粒墨塵（僅於使用者開啟「浮粒」開關時隨頻譜浮升盤旋）
+    this._drawSoundMotes(ctx, w, h, dt, yawDelta, snd);
+
+    // 10. 四時微粒子（煙雨／春花／秋楓／冬雪）
     this._drawSeasonParticles(ctx, w, h, dt, yawDelta, snd.level);
 
-    // 10. 極淡宣紙四周暈邊（增添畫卷沉浸感）
+    // 11. 極淡宣紙四周暈邊（增添畫卷沉浸感）
     this._drawScrollVignette(ctx, w, h);
+  }
+
+  setSoundMotesEnabled(enabled) {
+    this.soundMotesEnabled = Boolean(enabled);
+  }
+
+  /**
+   * 聲動墨塵浮粒：開啟「浮粒」開關時，78 顆松煙墨點與宣白微粒隨 24 段頻譜浮升、擺盪與呼吸。
+   */
+  _drawSoundMotes(ctx, w, h, dt, yawDelta, snd) {
+    const target = this.soundMotesEnabled ? 1 : 0;
+    this.soundMotesFade += (target - this.soundMotesFade) * (1 - Math.exp(-dt * 4.0));
+    if (this.soundMotesFade < 0.01) return;
+
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+    const spec = snd.spectrum;
+
+    ctx.save();
+    for (const m of this.soundMotes) {
+      const band = spec ? spec[m.bandIdx] : snd.level * 0.5;
+      const lift = m.baseSpeedY * (0.65 + snd.level * 2.4 + snd.bass * 1.8 + band * 2.2) * m.depth;
+      const swirlX =
+        Math.sin(this.time * (1.1 + snd.mid * 2.6) + m.phase) *
+        (0.012 + snd.high * 0.032 + band * 0.025) *
+        m.depth;
+
+      m.y -= lift * dt;
+      m.x += swirlX * dt - yawDelta * 0.0028 * m.depth;
+
+      if (m.y < -0.06) {
+        m.y = 1.05;
+        m.x = Math.random();
+      }
+      if (m.x < -0.05) m.x += 1.1;
+      if (m.x > 1.05) m.x -= 1.1;
+
+      const px = m.x * w;
+      const py = m.y * h;
+      const r = m.size * m.depth * (0.78 + band * 0.95 + snd.bass * 0.45);
+      const envY = Math.sin(clamp(m.y, 0, 1) * Math.PI);
+      const a = clamp((0.2 + band * 0.55 + snd.level * 0.25) * envY * this.soundMotesFade, 0, 0.82);
+      if (a < 0.02) continue;
+
+      const col =
+        m.tone === 'light'
+          ? `rgba(${Math.min(255, mr + 22)},${Math.min(255, mg + 22)},${Math.min(255, mb + 22)},${a.toFixed(3)})`
+          : m.tone === 'blossom'
+            ? `rgba(218,154,162,${(a * 0.78).toFixed(3)})`
+            : `rgba(${ir},${ig},${ib},${(a * 0.82).toFixed(3)})`;
+
+      // 隨聲音能量拖出極細微的上升水墨微絲
+      if (band > 0.25 || snd.level > 0.3) {
+        const tailLen = r * (2.2 + band * 5.2 + snd.bass * 3.2);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = Math.max(0.7, r * 0.42);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px - swirlX * 140, py + tailLen);
+        ctx.stroke();
+      }
+
+      // 外層柔墨氣暈＋中心清晰微粒
+      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
+      g.addColorStop(0, col);
+      g.addColorStop(0.42, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1.0, r * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   /**

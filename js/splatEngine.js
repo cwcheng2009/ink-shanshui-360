@@ -1,6 +1,6 @@
-// 雙層高斯潑濺渲染引擎：支援 360° 四段無縫融合、優先載入開場段落、智慧按需重繪與動態解析度調控
+// 雙層高斯潑濺渲染引擎：支援 360° 四段無縫融合、優先載入開場段落、智慧按需重繪、動態解析度調控與 GPU 聲動粒子浮動
 import * as THREE from 'three';
-import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
+import { SparkRenderer, SplatMesh, dyno } from '@sparkjsdev/spark';
 import { place, pick } from './camera.js';
 
 const CLEAR_COLOR = 0xe9eaea;
@@ -26,11 +26,85 @@ export class SplatEngine {
     this.isSoftwareWebGL = false;
     this.qualityScale = this.isMobile ? 1.15 : 1.5;
 
+    // GPU 高斯潑濺顆粒聲動浮動狀態（實體顯卡直接於 GPU 即時位移 24 萬顆點雲；軟體算圖自動由 2D 聲動浮粒呈現避免卡死）
+    this.particleFloatEnabled = false;
+    this.particleFloatAmt = 0; // 0..1 平滑開關過渡
+    this.gpuFloatSupported = true;
+    this.uFloatAmt = dyno.dynoFloat(0);
+    this.uSoundLvl = dyno.dynoFloat(0);
+    this.uSoundBass = dyno.dynoFloat(0);
+    this.uSoundHigh = dyno.dynoFloat(0);
+    this.uFloatTime = dyno.dynoFloat(0);
+    this._floatClock = 0;
+    this._lastFloatGenTimestamp = 0;
+    this._lastRenderMs = 16;
+
     // 智慧按需重繪狀態（靜態山水未移動時不重複算圖，省電且避免軟體算圖卡死）
     this._lastState = { yaw: NaN, pitch: NaN, push: NaN, strafe: 0, elevate: 0, zoomMul: 1, w: 0, h: 0 };
     this._settleFrames = 8; // 鏡頭靜止後多畫幾幀讓 Spark 排序完成
     this._slowFrameStreak = 0;
     this._lastRenderTimestamp = 0;
+  }
+
+  setParticleFloat(enabled) {
+    this.particleFloatEnabled = Boolean(enabled);
+    this._lastFloatGenTimestamp = 0; // 立即響應開關切換
+    this.markDirty(this.isSoftwareWebGL ? 2 : 8);
+  }
+
+  _createSoundFloatModifier() {
+    const uAmt = this.uFloatAmt;
+    const uLvl = this.uSoundLvl;
+    const uBass = this.uSoundBass;
+    const uHigh = this.uSoundHigh;
+    const uTime = this.uFloatTime;
+
+    return dyno.dynoBlock(
+      { gsplat: dyno.Gsplat },
+      { gsplat: dyno.Gsplat },
+      ({ gsplat }) => {
+        const mod = new dyno.Dyno({
+          inTypes: {
+            gsplat: dyno.Gsplat,
+            amt: 'float',
+            lvl: 'float',
+            bass: 'float',
+            high: 'float',
+            t: 'float',
+          },
+          outTypes: { gsplat: dyno.Gsplat },
+          inputs: {
+            gsplat,
+            amt: uAmt,
+            lvl: uLvl,
+            bass: uBass,
+            high: uHigh,
+            t: uTime,
+          },
+          statements: ({ inputs, outputs }) => [
+            `${outputs.gsplat} = ${inputs.gsplat};`,
+            `if (${inputs.amt} > 0.001) {`,
+            `  vec3 p = ${inputs.gsplat}.center;`,
+            `  float h = fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);`,
+            `  float h2 = fract(h * 19.371 + 0.17);`,
+            `  float energy = 0.28 + ${inputs.lvl} * 1.25 + ${inputs.bass} * 0.95;`,
+            `  float amp = ${inputs.amt} * energy * (0.075 + h * 0.28);`,
+            `  float phase = ${inputs.t} * (1.25 + ${inputs.high} * 2.2) + h * 6.28318;`,
+            // 模型內部座標為 OpenCV（y 向下），因此負 y 代表向天空輕盈漂浮
+            `  vec3 disp = vec3(`,
+            `    sin(phase + p.y * 0.55 + p.z * 0.32) * amp * 0.85,`,
+            `    -(abs(sin(phase * 0.74 + p.x * 0.44 + h2 * 3.14)) * amp * 1.55 + ${inputs.bass} * ${inputs.amt} * h * 0.3),`,
+            `    cos(phase * 0.88 + p.x * 0.36 - p.y * 0.28) * amp * 0.72`,
+            `  );`,
+            `  ${outputs.gsplat}.center = p + disp;`,
+            `  float scPulse = 1.0 - ${inputs.amt} * (0.22 + ${inputs.lvl} * 0.26) * h;`,
+            `  ${outputs.gsplat}.scales = ${inputs.gsplat}.scales * max(0.42, scPulse);`,
+            `}`,
+          ],
+        });
+        return { gsplat: mod.outputs.gsplat };
+      }
+    );
   }
 
   _detectSoftwareRenderer(gl) {
@@ -62,6 +136,7 @@ export class SplatEngine {
       });
       if (i === 0 && this._detectSoftwareRenderer(renderer.getContext())) {
         this.isSoftwareWebGL = true;
+        this.gpuFloatSupported = false;
         this.qualityScale = 0.65;
       }
       renderer.setClearColor(CLEAR_COLOR);
@@ -129,7 +204,7 @@ export class SplatEngine {
     const url = this.modelsBase + seg.file;
     this.segmentProgress.set(k, 0);
 
-    const mesh = new SplatMesh({
+    const meshOpts = {
       url,
       onProgress: (evt) => {
         const total =
@@ -138,7 +213,11 @@ export class SplatEngine {
         this.segmentProgress.set(k, ratio);
         this._emitProgress(isPrimary, k);
       },
-    });
+    };
+    if (this.gpuFloatSupported) {
+      meshOpts.objectModifier = this._createSoundFloatModifier();
+    }
+    const mesh = new SplatMesh(meshOpts);
 
     // 模型座標為 OpenCV (x 右、y 下、z 前)，繞 x 軸翻轉 180° 對齊 Three.js
     mesh.rotation.x = Math.PI;
@@ -191,14 +270,40 @@ export class SplatEngine {
   }
 
   /**
-   * 渲染單一影格（具備鏡頭異動偵測與慢機自動降解析度保護）。
+   * 渲染單一影格（具備鏡頭異動偵測、GPU 聲動粒子浮動與慢機自動降解析度保護）。
    */
-  render(yaw, pitch, push, { allowRender = true, strafe = 0, elevate = 0, zoomMul = 1 } = {}) {
+  render(
+    yaw,
+    pitch,
+    push,
+    { allowRender = true, strafe = 0, elevate = 0, zoomMul = 1, dt = 0.016, sound = null } = {}
+  ) {
     if (!this.sceneData) return { views: [], mist: 0, yaw, pendingSegment: false };
 
     const w = window.innerWidth;
     const h = window.innerHeight;
     const aspect = w / Math.max(1, h);
+
+    // 平滑過渡 GPU 高斯顆粒聲動浮動強度（僅於實體顯卡啟用 GPU 點雲即時重排，慢機自動退回零延遲渲染）
+    const targetFloat = this.particleFloatEnabled && this.gpuFloatSupported ? 1 : 0;
+    const prevFloatAmt = this.particleFloatAmt;
+    this.particleFloatAmt += (targetFloat - this.particleFloatAmt) * (1 - Math.exp(-dt * 4.2));
+    if (Math.abs(this.particleFloatAmt - targetFloat) < 0.002) {
+      this.particleFloatAmt = targetFloat;
+    }
+
+    const floatActive = this.gpuFloatSupported && (this.particleFloatAmt > 0.001 || prevFloatAmt > 0.001);
+    if (floatActive) {
+      const snd = sound || { level: 0, bass: 0, high: 0 };
+      this._floatClock += dt * (1 + snd.level * 0.9);
+      this.uFloatAmt.value = this.particleFloatAmt;
+      this.uSoundLvl.value = snd.level || 0;
+      this.uSoundBass.value = snd.bass || 0;
+      this.uSoundHigh.value = snd.high || 0;
+      this.uFloatTime.value = this._floatClock;
+    } else {
+      this.uFloatAmt.value = 0;
+    }
 
     const picked = this.isFull360
       ? pick(this.sceneData, yaw)
@@ -219,11 +324,16 @@ export class SplatEngine {
       w !== this._lastState.w ||
       h !== this._lastState.h;
 
-    if (moved) {
-      this._settleFrames = Math.max(this._settleFrames, this.isSoftwareWebGL ? 3 : 6);
+    const nowMs = performance.now();
+    const floatGenInterval = this._lastRenderMs > 40 ? Math.min(260, this._lastRenderMs * 3) : 0;
+    const dueFloatGen =
+      floatActive &&
+      (this._lastFloatGenTimestamp === 0 || nowMs - this._lastFloatGenTimestamp >= floatGenInterval);
+
+    if (moved || dueFloatGen) {
+      this._settleFrames = Math.max(this._settleFrames, this.isSoftwareWebGL ? 2 : 5);
     }
 
-    const nowMs = performance.now();
     // 軟體算圖環境下限制 WebGL 重繪頻率，保留充足主執行緒時間給觸控點擊與 2D 墨霧動畫
     const minInterval = this.isSoftwareWebGL ? 110 : 0;
     const canDrawThisFrame =
@@ -236,6 +346,10 @@ export class SplatEngine {
       const bottomView = picked.views.find((item) => item.segment % this.layers.length === 0);
       const bottomReady = bottomView ? this.readySegments.has(bottomView.segment) : false;
 
+      if (dueFloatGen) {
+        this._lastFloatGenTimestamp = nowMs;
+      }
+
       this.layers.forEach((l, i) => {
         const v = picked.views.find((item) => item.segment % this.layers.length === i);
         if (!v || !this.readySegments.has(v.segment)) {
@@ -245,7 +359,11 @@ export class SplatEngine {
 
         l.renderer.domElement.style.visibility = 'visible';
         for (const k in l.meshes) {
-          l.meshes[k].visible = Number(k) === v.segment;
+          const isVis = Number(k) === v.segment;
+          l.meshes[k].visible = isVis;
+          if (isVis && dueFloatGen) {
+            l.meshes[k].updateVersion();
+          }
         }
 
         // 下層永遠不透明；上層依交界權重疊加融合（若下層尚未載入完成則先以滿不透明度呈現避免閃白）
@@ -261,9 +379,17 @@ export class SplatEngine {
       });
 
       const renderMs = performance.now() - t0;
+      this._lastRenderMs = this._lastRenderMs * 0.65 + renderMs * 0.35;
       this._lastRenderTimestamp = nowMs;
       this._settleFrames--;
       this._lastState = { yaw, pitch, push, strafe, elevate, zoomMul, w, h };
+
+      // 若實體裝置跑 GPU 顆粒重排過慢，優雅退回原點雲並由 60fps 水墨浮粒接手
+      if (dueFloatGen && renderMs > 90) {
+        this.uFloatAmt.value = 0;
+        this.particleFloatAmt = 0;
+        this.gpuFloatSupported = false;
+      }
 
       // 動態解析度保護：若持續單幀耗時過長，自動適度調降畫素比維持互動流暢
       if (renderMs > 95 && this.qualityScale > 0.6) {
