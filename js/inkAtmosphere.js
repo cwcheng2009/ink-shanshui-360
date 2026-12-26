@@ -177,17 +177,24 @@ export class InkAtmosphere {
       wakeTimer: 0,
     };
 
-    // 鯤鵬狀態機：'kun' (潛游) -> 'transform' (破水化鵬) -> 'peng' (扶搖凌雲) -> 'rest'
+    // 鯤鵬四階段狀態機：'kun' (巨鯤游淵) -> 'breach' (破水躍空) -> 'morph' (墨粒幻化) -> 'peng' (垂天凌雲)
     this.myth = {
       phase: 'kun',
       t: 0,
       dir: 1,
-      x: 0.18,
+      x: 0.24,
       y: 0.78,
-      scale: 1,
-      autoCooldown: 16,
+      vx: 0,
+      vy: 0,
+      pitch: 0,
+      breachStartX: 0.28,
+      breachApexX: 0.5,
+      autoCooldown: 24,
       trail: [],
       splashes: [],
+      morphParticles: [],
+      featherMotes: [],
+      lastSpine: [],
     };
 
     this.resize();
@@ -258,26 +265,38 @@ export class InkAtmosphere {
   }
 
   /**
-   * 立即喚起「鯤化為鵬」水墨意象。
+   * 立即喚起「巨鯤破水躍空 → 墨粒幻化為大鵬」四階段演繹。
    */
   summonKunPeng(fromX = null) {
     this.creaturesEnabled = true;
     const m = this.myth;
-    if (m.phase === 'transform' || m.phase === 'peng') {
-      // 若大鵬已在空中，改以喚起一群水墨歸鴻與墨雲呼應
-      this._spawnDistantFlock(Math.random() * 0.4 + 0.15, 0.18 + Math.random() * 0.16, 5, Math.random() > 0.5 ? 1 : -1);
+    if (m.phase === 'breach' || m.phase === 'morph' || m.phase === 'peng') {
+      // 若正在幻化或大鵬已在空中，喚起一群水墨歸鴻呼應
+      this._spawnDistantFlock(
+        Math.random() * 0.4 + 0.15,
+        0.18 + Math.random() * 0.16,
+        5,
+        Math.random() > 0.5 ? 1 : -1
+      );
       return 'flock';
     }
-    m.phase = 'transform';
+    m.phase = 'breach';
     m.t = 0;
-    if (fromX !== null) m.x = clamp(fromX, 0.2, 0.8);
-    else m.x = clamp(m.x, 0.22, 0.78);
-    m.y = 0.74;
-    m.dir = m.x < 0.5 ? 1 : -1;
+    const startX = fromX !== null ? clamp(fromX, 0.22, 0.78) : clamp(m.x, 0.24, 0.76);
+    m.x = startX;
+    m.y = 0.78;
+    m.breachStartX = startX;
+    m.dir = startX < 0.5 ? 1 : -1;
+    m.breachApexX = clamp(startX + m.dir * 0.22, 0.26, 0.74);
+    m.pitch = -0.65;
     m.splashes = [];
-    // 在破水處激起水墨漣漪與墨霧
-    this.addWaterRipple(m.x * this.w, this.h * 0.68, 1.45);
-    this._spawnInkSplashes(m.x * this.w, this.h * 0.62, 16);
+    m.morphParticles = [];
+    m.trail = [];
+
+    // 破水瞬間於江面激起巨大同心墨漪與沖天水花
+    this.addWaterRipple(m.x * this.w, this.h * 0.71, 1.85);
+    this.addWaterRipple(m.x * this.w + m.dir * 26, this.h * 0.73, 1.25);
+    this._spawnInkSplashes(m.x * this.w, this.h * 0.69, 28);
     return 'transform';
   }
 
@@ -517,11 +536,11 @@ export class InkAtmosphere {
       this._drawWaterfalls(ctx, w, h, dt, segmentCameras, snd);
     }
 
-    // 3. 潛游鯤影（於深水中朦朧悠游）
+    // 3. 潛游巨鯤（水下悠游時繪製於水波之下，呈現水下厚重墨影）
     if (this.creaturesEnabled) {
       this._updateMyth(dt, yawDelta, snd.level);
-      if (this.myth.phase === 'kun' || this.myth.phase === 'transform') {
-        this._drawKun(ctx, w, h);
+      if (this.myth.phase === 'kun') {
+        this._drawKun(ctx, w, h, false);
       }
     }
 
@@ -537,10 +556,20 @@ export class InkAtmosphere {
     // 7. 水面同心墨漪與天際墨暈
     this._drawRipplesAndBlooms(ctx, dt, yawDelta);
 
-    // 8. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
+    // 8. 破水躍空巨鯤、180 顆水墨粒子幻化漩渦、遠空飛鳥與垂天大鵬
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
-    if (this.creaturesEnabled && (this.myth.phase === 'transform' || this.myth.phase === 'peng')) {
-      this._drawPengAndSplashes(ctx, w, h, dt);
+    if (this.creaturesEnabled) {
+      if (this.myth.phase === 'breach') {
+        this._drawKun(ctx, w, h, true);
+        this._drawSplashesOnly(ctx, dt);
+      } else if (this.myth.phase === 'morph') {
+        this._drawKun(ctx, w, h, true);
+        this._drawMorphParticles(ctx, w, h, dt);
+        this._drawPengAndSplashes(ctx, w, h, dt);
+      } else if (this.myth.phase === 'peng') {
+        this._drawMorphParticles(ctx, w, h, dt);
+        this._drawPengAndSplashes(ctx, w, h, dt);
+      }
     }
 
     // 9. 四時微粒子（煙雨／春花／秋楓／冬雪）
@@ -1280,155 +1309,543 @@ export class InkAtmosphere {
     }
   }
 
-  _updateMyth(dt, yawDelta, micIntensity) {
+  _updateMyth(dt, yawDelta, soundLevel) {
     const m = this.myth;
     m.t += dt;
 
     if (m.phase === 'kun') {
-      // 鯤於深潭悠游
-      const speed = 0.022 + micIntensity * 0.018;
+      // 第一幕：巨鯤游淵（於深水優雅擺尾游動）
+      const speed = 0.025 + soundLevel * 0.018;
       m.x += m.dir * speed * dt - yawDelta * 0.0024;
-      m.y = 0.77 + Math.sin(this.time * 0.55) * 0.045;
-      if (m.x > 1.18) {
+      const targetY = 0.785 + Math.sin(this.time * 0.65) * 0.04;
+      m.vy = (targetY - m.y) * 4;
+      m.y = targetY;
+      m.pitch += (Math.sin(this.time * 0.65) * 0.06 - m.pitch) * (1 - Math.exp(-dt * 5));
+
+      if (m.x > 1.2) {
         m.dir = -1;
-      } else if (m.x < -0.18) {
+      } else if (m.x < -0.2) {
         m.dir = 1;
       }
-      // 偶爾輕掀水波
-      if (Math.random() < dt * 0.45 && m.x > 0.1 && m.x < 0.9) {
-        this.addWaterRipple(m.x * this.w, m.y * this.h, 0.7);
+
+      // 偶爾在巨鯤背脊上方輕掀水波
+      if (Math.random() < dt * 0.65 && m.x > 0.1 && m.x < 0.9) {
+        this.addWaterRipple(m.x * this.w, m.y * this.h, 0.72);
       }
-      // 每隔一段時間自動於視野內化鵬
+
+      // 每隔一段時間於視野中自動破水躍空化鵬
       m.autoCooldown -= dt;
       if (m.autoCooldown <= 0 && m.x > 0.24 && m.x < 0.76) {
         this.summonKunPeng(m.x);
       }
-    } else if (m.phase === 'transform') {
-      // 破水騰躍、墨霧翻湧（持續 2.1 秒）
-      m.x += m.dir * 0.045 * dt - yawDelta * 0.0018;
-      const p = clamp(m.t / 2.1, 0, 1);
-      m.y = lerp(0.75, 0.42, Math.sin(p * Math.PI * 0.5));
-      if (Math.random() < dt * 9) {
-        this._spawnInkSplashes(m.x * this.w, m.y * this.h + 18, 2);
+    } else if (m.phase === 'breach') {
+      // 第二幕：破水躍空（巨鯤沿高拋弧線騰空躍出水面，持續 1.35 秒）
+      const dur = 1.35;
+      const p = clamp(m.t / dur, 0, 1);
+      const prevX = m.x;
+      const prevY = m.y;
+
+      const easeOut = Math.sin(p * Math.PI * 0.5);
+      m.x = lerp(m.breachStartX, m.breachApexX, p) - yawDelta * 0.0018;
+      m.breachStartX -= yawDelta * 0.0018;
+      m.breachApexX -= yawDelta * 0.0018;
+      m.y = lerp(0.78, 0.35, easeOut) - Math.sin(p * Math.PI) * 0.045;
+
+      const dx = (m.x - prevX) * this.w;
+      const dy = (m.y - prevY) * this.h;
+      if (Math.hypot(dx, dy) > 0.2) {
+        const targetPitch = Math.atan2(dy, Math.abs(dx) + 0.01);
+        m.pitch += (clamp(targetPitch, -0.95, 0.25) - m.pitch) * (1 - Math.exp(-dt * 12));
       }
+
+      // 躍空沿途甩落大量水珠與飛墨
+      if (Math.random() < dt * 26) {
+        const tailPt = m.lastSpine[Math.min(12, m.lastSpine.length - 1)] || {
+          x: m.x * this.w,
+          y: m.y * this.h,
+        };
+        this._spawnInkSplashes(tailPt.x, tailPt.y, 2);
+      }
+
+      if (p >= 1) {
+        // 抵達高空頂點：從巨鯤全身輪廓採樣 180 顆水墨粒子，啟動幻化漩渦
+        this._spawnMorphParticles(this.w, this.h);
+        m.phase = 'morph';
+        m.t = 0;
+      }
+    } else if (m.phase === 'morph') {
+      // 第三幕：墨粒幻化（魚身崩解為 180 顆旋轉水墨粒子並於空中編織聚合成展翅大鵬，持續 1.9 秒）
+      const dur = 1.9;
+      const p = clamp(m.t / dur, 0, 1);
+      m.x += m.dir * 0.036 * dt - yawDelta * 0.0015;
+      m.y = 0.35 - Math.sin(p * Math.PI * 0.5) * 0.045 + Math.sin(this.time * 2.2) * 0.006;
+      m.pitch += (-0.12 - m.pitch) * (1 - Math.exp(-dt * 6));
+
       if (p >= 1) {
         m.phase = 'peng';
         m.t = 0;
         m.trail = [];
       }
     } else if (m.phase === 'peng') {
-      // 大鵬展翅扶搖九萬里（持續約 11 秒後隱入雲嵐）
+      // 第四幕：垂天凌雲（大鵬振翅翱翔山巔，翼尖持續飄散水墨羽塵，持續約 11.5 秒）
       const p = clamp(m.t / 11.5, 0, 1);
-      m.x += m.dir * (0.048 + micIntensity * 0.022) * dt - yawDelta * 0.0014;
-      m.y = 0.42 - Math.sin(p * Math.PI * 0.72) * 0.24 + Math.sin(this.time * 1.4) * 0.012;
-      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.28 * (1 - p * 0.7) });
-      if (m.trail.length > 28) m.trail.shift();
+      m.x += m.dir * (0.048 + soundLevel * 0.022) * dt - yawDelta * 0.0014;
+      m.y = 0.305 - Math.sin(p * Math.PI * 0.72) * 0.17 + Math.sin(this.time * 1.45) * 0.012;
+      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.26 * (1 - p * 0.7) });
+      if (m.trail.length > 30) m.trail.shift();
 
-      if (p >= 1 || m.x < -0.25 || m.x > 1.25) {
+      // 翼尖偶爾飄落水墨細羽粒子
+      if (Math.random() < dt * 14 && m.featherMotes.length < 48) {
+        const size = Math.min(this.w, this.h) * 0.062;
+        const flap = Math.sin(this.time * 3.1 - 0.65);
+        m.featherMotes.push({
+          x: m.x * this.w - m.dir * size * (0.9 + Math.random() * 0.65),
+          y: m.y * this.h + (-size * 0.85 * flap - size * 0.15) + (Math.random() - 0.5) * 18,
+          vx: -m.dir * (18 + Math.random() * 28),
+          vy: 8 + Math.random() * 22,
+          size: 1.5 + Math.random() * 2.8,
+          life: 1.0,
+          isLight: Math.random() < 0.25,
+        });
+      }
+
+      if (p >= 1 || m.x < -0.26 || m.x > 1.26) {
         m.phase = 'kun';
         m.t = 0;
-        m.x = m.dir > 0 ? -0.14 : 1.14;
+        m.x = m.dir > 0 ? -0.16 : 1.16;
         m.y = 0.79;
-        m.autoCooldown = 42 + Math.random() * 18;
+        m.pitch = 0;
+        m.morphParticles = [];
+        m.autoCooldown = 38 + Math.random() * 18;
       }
+    }
+
+    // 同步鏡頭水平轉動對粒子與飛羽的微視差
+    for (const pt of m.morphParticles) {
+      pt.x -= yawDelta * 2.2;
+    }
+    for (let i = m.featherMotes.length - 1; i >= 0; i--) {
+      const fm = m.featherMotes[i];
+      fm.x += fm.vx * dt - yawDelta * 2.0;
+      fm.y += fm.vy * dt;
+      fm.life -= dt * 0.75;
+      if (fm.life <= 0) m.featherMotes.splice(i, 1);
     }
   }
 
-  _drawKun(ctx, w, h) {
+  /**
+   * 繪製立體水墨巨鯤（水下呈朦朧厚重墨影，躍空時呈清晰濕墨與宣白脊光）。
+   */
+  _drawKun(ctx, w, h, isAirborne = false) {
     const m = this.myth;
     const [ir, ig, ib] = this.inkColor.map(Math.round);
-    const fadeOut = m.phase === 'transform' ? clamp(1 - m.t / 1.4, 0, 1) : 1;
-    if (fadeOut <= 0.01) return;
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+
+    // 幻化初段（前 0.6 秒）巨鯤逐漸化煙消散，把身形交棒給 180 顆旋轉墨粒
+    const morphFade = m.phase === 'morph' ? clamp(1 - m.t / 0.58, 0, 1) : 1;
+    if (morphFade <= 0.01) return;
 
     const baseX = m.x * w;
     const baseY = m.y * h;
-    const scale = Math.min(w, h) * 0.00125;
-    const nodes = 15;
-    const spacing = 11 * scale;
+    const scale = Math.min(w, h) * (isAirborne ? 0.00175 : 0.0015);
+    const nodes = 18;
+    const spacing = 10.5 * scale;
 
-    ctx.save();
-    // 繪製水墨柔影（低不透明度呈現水下悠游感）
+    // 依前進方向與躍空仰角計算彎曲脊骨（躍空時魚身自然拱成弓形）
+    const cosP = Math.cos(m.pitch);
+    const sinP = Math.sin(m.pitch);
     const spine = [];
     for (let i = 0; i < nodes; i++) {
       const frac = i / (nodes - 1);
-      const sway = Math.sin(this.time * 2.2 - i * 0.48) * (4 + frac * 13) * scale;
-      const sx = baseX - m.dir * i * spacing;
-      const sy = baseY + sway * 0.45 + (m.phase === 'transform' ? frac * 18 * scale : 0);
-      const width = Math.sin(Math.pow(frac, 0.72) * Math.PI) * 16 * scale + (1 - frac) * 3.5 * scale;
-      spine.push({ x: sx, y: sy, r: width });
-    }
+      const waveFreq = isAirborne ? 5.8 : 2.6;
+      const swayAmp = (isAirborne ? 5 : 4) + frac * (isAirborne ? 15 : 13);
+      const sway = Math.sin(this.time * waveFreq - i * 0.46) * swayAmp * scale;
+      // 躍空時加上身體向上拱起的躍浪弧度
+      const arch = isAirborne ? -Math.sin(frac * Math.PI) * 15 * scale : 0;
 
-    // 淡墨背影暈染
-    for (let i = 0; i < spine.length; i++) {
-      const pt = spine[i];
-      const a = (0.14 - (i / nodes) * 0.08) * fadeOut;
-      const g = ctx.createRadialGradient(pt.x, pt.y, pt.r * 0.1, pt.x, pt.y, pt.r * 1.45);
-      g.addColorStop(0, `rgba(${ir},${ig},${ib},${a.toFixed(3)})`);
-      g.addColorStop(1, `rgba(${ir},${ig},${ib},0)`);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(pt.x, pt.y, pt.r * 1.5, pt.r * 0.72, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+      const localX = -i * spacing;
+      const localY = sway * 0.6 + arch;
 
-    // 寫意長鰭（如書法飛白）
-    const finAnchor = spine[3];
-    const finSweep = Math.sin(this.time * 1.9) * 8 * scale;
-    ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(0.18 * fadeOut).toFixed(3)})`;
-    ctx.lineCap = 'round';
-    ctx.lineWidth = 4.2 * scale;
+      const rx = localX * cosP - localY * sinP;
+      const ry = localX * sinP + localY * cosP;
+
+      // 豐滿流線巨魚輪廓半寬（寬圓鯤首、厚實魚腹、收束尾柄）
+      const profile =
+        frac < 0.22
+          ? Math.sin((frac / 0.22) * Math.PI * 0.5) * 19.5
+          : Math.pow(Math.max(0, 1 - (frac - 0.22) / 0.78), 1.15) * 19.5 + 1.8;
+
+      spine.push({
+        x: baseX + m.dir * rx,
+        y: baseY + ry,
+        r: profile * scale,
+        nx: -m.dir * sinP,
+        ny: cosP,
+      });
+    }
+    m.lastSpine = spine;
+
+    const baseAlpha = (isAirborne ? 0.84 : 0.42) * morphFade;
+
+    ctx.save();
+
+    // 1. 巨鯤周身柔墨水暈
+    const head = spine[2];
+    const aura = ctx.createRadialGradient(head.x, head.y, head.r * 0.4, head.x, head.y, head.r * 4.5);
+    aura.addColorStop(0, `rgba(${ir},${ig},${ib},${(baseAlpha * 0.22).toFixed(3)})`);
+    aura.addColorStop(1, `rgba(${ir},${ig},${ib},0)`);
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, head.r * 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. 羽狀寬胸鰭（如雙翼雛形，隨游動／躍空舒展）
+    const finAnchor = spine[4];
+    const finFlap = Math.sin(this.time * (isAirborne ? 5.2 : 2.1)) * 10 * scale;
     for (const side of [-1, 1]) {
+      ctx.fillStyle = `rgba(${ir},${ig},${ib},${(baseAlpha * (side < 0 ? 0.45 : 0.65)).toFixed(3)})`;
       ctx.beginPath();
       ctx.moveTo(finAnchor.x, finAnchor.y);
       ctx.quadraticCurveTo(
         finAnchor.x - m.dir * 26 * scale,
-        finAnchor.y + side * (16 * scale + finSweep * 0.4),
-        finAnchor.x - m.dir * 52 * scale,
-        finAnchor.y + side * (22 * scale + finSweep)
+        finAnchor.y + side * (28 * scale + finFlap * 0.5),
+        finAnchor.x - m.dir * 66 * scale,
+        finAnchor.y + side * (36 * scale + finFlap)
       );
-      ctx.stroke();
+      ctx.quadraticCurveTo(
+        finAnchor.x - m.dir * 42 * scale,
+        finAnchor.y + side * (14 * scale + finFlap * 0.3),
+        spine[7].x,
+        spine[7].y
+      );
+      ctx.closePath();
+      ctx.fill();
     }
 
-    // 飄逸水墨長尾
+    // 3. 大叉水墨尾鰭（飄逸飛白分叉大尾）
     const tail = spine[spine.length - 1];
-    ctx.lineWidth = 2.6 * scale;
-    ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(0.15 * fadeOut).toFixed(3)})`;
-    for (const s of [-1, 1]) {
-      ctx.beginPath();
-      ctx.moveTo(tail.x, tail.y);
-      ctx.quadraticCurveTo(
-        tail.x - m.dir * 22 * scale,
-        tail.y + s * 10 * scale + Math.sin(this.time * 2.8) * 6 * scale,
-        tail.x - m.dir * 46 * scale,
-        tail.y + s * 18 * scale
-      );
-      ctx.stroke();
+    const tailPrev = spine[spine.length - 3];
+    const tx = tail.x - tailPrev.x;
+    const ty = tail.y - tailPrev.y;
+    const tLen = Math.max(1, Math.hypot(tx, ty));
+    const ux = tx / tLen;
+    const uy = ty / tLen;
+    const px = -uy;
+    const py = ux;
+    const tailWave = Math.sin(this.time * (isAirborne ? 6.5 : 3.0)) * 9 * scale;
+
+    ctx.fillStyle = `rgba(${ir},${ig},${ib},${(baseAlpha * 0.78).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.moveTo(tail.x, tail.y);
+    ctx.quadraticCurveTo(
+      tail.x + ux * 28 * scale + px * (26 * scale + tailWave),
+      tail.y + uy * 28 * scale + py * (26 * scale + tailWave),
+      tail.x + ux * 64 * scale + px * (38 * scale + tailWave),
+      tail.y + uy * 64 * scale + py * (38 * scale + tailWave)
+    );
+    ctx.quadraticCurveTo(
+      tail.x + ux * 32 * scale,
+      tail.y + uy * 32 * scale,
+      tail.x + ux * 60 * scale - px * (34 * scale - tailWave),
+      tail.y + uy * 60 * scale - py * (34 * scale - tailWave)
+    );
+    ctx.quadraticCurveTo(
+      tail.x + ux * 24 * scale - px * (22 * scale - tailWave),
+      tail.y + uy * 24 * scale - py * (22 * scale - tailWave),
+      tail.x,
+      tail.y
+    );
+    ctx.closePath();
+    ctx.fill();
+
+    // 4. 完整流線巨魚軀幹多邊形（平滑背線＋腹線）
+    const upper = [];
+    const lower = [];
+    for (let i = 0; i < spine.length; i++) {
+      const cur = spine[i];
+      const next = spine[Math.min(spine.length - 1, i + 1)];
+      const prev = spine[Math.max(0, i - 1)];
+      let dx = prev.x - next.x;
+      let dy = prev.y - next.y;
+      const d = Math.max(1, Math.hypot(dx, dy));
+      dx /= d;
+      dy /= d;
+      const nx = -dy;
+      const ny = dx;
+      upper.push([cur.x + nx * cur.r, cur.y + ny * cur.r]);
+      lower.push([cur.x - nx * cur.r, cur.y - ny * cur.r]);
     }
+
+    const bodyGrad = ctx.createLinearGradient(spine[0].x, spine[0].y, tail.x, tail.y);
+    bodyGrad.addColorStop(0, `rgba(${ir},${ig},${ib},${(baseAlpha * 0.96).toFixed(3)})`);
+    bodyGrad.addColorStop(0.55, `rgba(${ir + 12},${ig + 16},${ib + 20},${(baseAlpha * 0.88).toFixed(3)})`);
+    bodyGrad.addColorStop(1, `rgba(${ir},${ig},${ib},${(baseAlpha * 0.65).toFixed(3)})`);
+    ctx.fillStyle = bodyGrad;
+
+    ctx.beginPath();
+    ctx.moveTo(spine[0].x + m.dir * 8 * scale, spine[0].y);
+    for (let i = 0; i < upper.length; i++) ctx.lineTo(upper[i][0], upper[i][1]);
+    for (let i = lower.length - 1; i >= 0; i--) ctx.lineTo(lower[i][0], lower[i][1]);
+    ctx.closePath();
+    ctx.fill();
+
+    // 5. 躍空時加上一道清亮宣白魚脊水光與魚鬚、點睛，立體感十足
+    if (isAirborne) {
+      ctx.strokeStyle = `rgba(${Math.min(255, mr + 18)},${Math.min(255, mg + 18)},${Math.min(255, mb + 18)},${(baseAlpha * 0.68).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.2, 2.2 * scale);
+      ctx.beginPath();
+      for (let i = 1; i < Math.min(12, upper.length); i++) {
+        const mx = lerp(upper[i][0], spine[i].x, 0.35);
+        const my = lerp(upper[i][1], spine[i].y, 0.35);
+        if (i === 1) ctx.moveTo(mx, my);
+        else ctx.lineTo(mx, my);
+      }
+      ctx.stroke();
+
+      // 飄逸魚鬚（古畫巨鯤神韻）
+      ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(baseAlpha * 0.55).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1, 1.5 * scale);
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(spine[0].x, spine[0].y + s * 4 * scale);
+        ctx.quadraticCurveTo(
+          spine[0].x - m.dir * 16 * scale,
+          spine[0].y + s * (16 * scale + Math.sin(this.time * 7) * 5 * scale),
+          spine[0].x - m.dir * 34 * scale,
+          spine[0].y + s * (22 * scale)
+        );
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * 於躍空最高點，直接從巨鯤軀幹、魚鰭、尾鰭採樣 180 顆水墨粒子並指派大鵬對應解剖位置。
+   */
+  _spawnMorphParticles(w, h) {
+    const m = this.myth;
+    const spine = m.lastSpine.length
+      ? m.lastSpine
+      : [{ x: m.x * w, y: m.y * h, r: 22 }];
+
+    const count = 180;
+    const parts = [];
+    for (let i = 0; i < count; i++) {
+      const nodeIdx = Math.floor((i / count) * spine.length);
+      const node = spine[Math.min(spine.length - 1, nodeIdx)];
+      const spread = (Math.random() - 0.5) * 2.2;
+      const sx = node.x + (Math.random() - 0.5) * node.r * 1.8;
+      const sy = node.y + spread * node.r * 1.15;
+
+      // 依序指派每顆粒子將要編織成大鵬的哪個部位
+      const roleRand = i / count;
+      let role = 'nearWing';
+      if (roleRand < 0.36) role = 'nearWing';
+      else if (roleRand < 0.66) role = 'farWing';
+      else if (roleRand < 0.84) role = 'body';
+      else role = 'tail';
+
+      const angle = Math.random() * Math.PI * 2;
+      const burstSpd = 65 + Math.random() * 190;
+
+      parts.push({
+        x: sx,
+        y: sy,
+        prevX: sx,
+        prevY: sy,
+        vx: Math.cos(angle) * burstSpd + m.dir * 30,
+        vy: Math.sin(angle) * burstSpd - 28,
+        role,
+        u: Math.random(),
+        v: Math.random(),
+        swirlDir: i % 2 === 0 ? 1 : -1,
+        swirlRadius: 18 + Math.random() * 68,
+        swirlSpeed: 2.8 + Math.random() * 3.4,
+        phase: Math.random() * Math.PI * 2,
+        size: 1.8 + Math.random() * 4.4,
+        isLight: Math.random() < 0.26, // 26% 宣白飛白粒子、74% 濃淡松煙墨粒
+        delay: Math.random() * 0.22,
+      });
+    }
+    m.morphParticles = parts;
+  }
+
+  /**
+   * 計算每顆幻化粒子在「即時振翅大鵬」身上的目標像素座標。
+   */
+  _samplePengTarget(pt, px, py, size, dir, flap, flapOuter) {
+    let lx = 0;
+    let ly = 0;
+
+    if (pt.role === 'body') {
+      // 軀幹與昂首
+      lx = lerp(-size * 0.58, size * 0.78, pt.u);
+      ly = (pt.v - 0.5) * size * 0.28 * Math.sin(pt.u * Math.PI) - size * 0.05 * pt.u;
+    } else if (pt.role === 'nearWing' || pt.role === 'farWing') {
+      const ws = pt.role === 'nearWing' ? 1.12 : 0.88;
+      const yOff = pt.role === 'nearWing' ? size * 0.02 : -size * 0.06;
+      const phaseLift = pt.role === 'nearWing' ? 0 : -size * 0.16;
+
+      const tipX = -size * 1.55 * ws;
+      const tipY = (-size * 0.96 * flapOuter - size * 0.28 + phaseLift) * ws;
+      const midX = -size * 0.44 * ws;
+      const midY = (-size * 0.6 * flap - size * 0.22 + phaseLift) * ws;
+
+      const t = pt.u;
+      const mt = 1 - t;
+      // 沿翼前緣二次曲線採樣，再依 pt.v 分布至羽翼寬度
+      const leadX = mt * mt * (size * 0.3) + 2 * mt * t * midX + t * t * tipX;
+      const leadY = mt * mt * yOff + 2 * mt * t * midY + t * t * tipY;
+      const trailX = lerp(-size * 0.24, tipX - size * 0.18, t);
+      const trailY = lerp(yOff + size * 0.14, tipY + size * 0.24, t);
+      lx = lerp(leadX, trailX, pt.v);
+      ly = lerp(leadY, trailY, pt.v);
+    } else {
+      // 飄逸長尾羽
+      const t = pt.u;
+      lx = lerp(-size * 0.48, -size * 2.25, t);
+      ly =
+        size * (0.06 + t * 0.14) +
+        Math.sin(this.time * 3.0 + t * 4.5 + pt.v * 2) * size * 0.14 * t;
+    }
+
+    // 套用與大鵬本體相同的方向翻轉與微仰角
+    const rot = -0.1 + flap * 0.05;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const rx = (lx * cosR - ly * sinR) * dir;
+    const ry = lx * sinR + ly * cosR;
+    return { x: px + rx, y: py + ry };
+  }
+
+  _drawSplashesOnly(ctx, dt) {
+    const m = this.myth;
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+
+    for (let i = m.splashes.length - 1; i >= 0; i--) {
+      const sp = m.splashes[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 170 * dt;
+      sp.life -= sp.decay * dt;
+      if (sp.life <= 0) {
+        m.splashes.splice(i, 1);
+        continue;
+      }
+      const isWhite = i % 3 === 0;
+      ctx.fillStyle = isWhite
+        ? `rgba(${Math.min(255, mr + 18)},${Math.min(255, mg + 18)},${Math.min(255, mb + 18)},${(sp.life * 0.72).toFixed(3)})`
+        : `rgba(${ir},${ig},${ib},${(sp.life * 0.34).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.size * (1.15 - sp.life * 0.35), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /**
+   * 繪製 180 顆水墨粒子從「巨鯤」爆散成墨渦、再高速收束編織成「大鵬」的動態過程。
+   */
+  _drawMorphParticles(ctx, w, h, dt) {
+    const m = this.myth;
+    if (!m.morphParticles.length) return;
+
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+
+    const px = m.x * w;
+    const py = m.y * h;
+    const size = Math.min(w, h) * 0.062;
+    const flap = Math.sin(this.time * 3.1);
+    const flapOuter = Math.sin(this.time * 3.1 - 0.65);
+
+    const morphProgress = m.phase === 'morph' ? clamp(m.t / 1.9, 0, 1) : 1;
+    // 大鵬完全成形後，剩餘粒子在 0.8 秒內優雅融化進羽翼裡
+    const postFade = m.phase === 'peng' ? clamp(1 - m.t / 0.85, 0, 1) : 1;
+    if (postFade <= 0.01) {
+      m.morphParticles = [];
+      return;
+    }
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    for (const pt of m.morphParticles) {
+      pt.prevX = pt.x;
+      pt.prevY = pt.y;
+
+      const localP = clamp((morphProgress - pt.delay) / (1 - pt.delay), 0, 1);
+      const target = this._samplePengTarget(pt, px, py, size, m.dir, flap, flapOuter);
+
+      if (localP < 0.28) {
+        // 前段：從魚身炸開旋轉成書法墨渦
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vx *= Math.exp(-dt * 2.4);
+        pt.vy *= Math.exp(-dt * 2.4);
+      } else {
+        // 中後段：帶漩渦切向飛舞並精準吸向振翅大鵬輪廓
+        const gatherP = clamp((localP - 0.28) / 0.72, 0, 1);
+        const vortexAmp = Math.sin(gatherP * Math.PI) * pt.swirlRadius * (1 - gatherP * 0.75);
+        const ang = pt.phase + this.time * pt.swirlSpeed * pt.swirlDir;
+        const aimX = target.x + Math.cos(ang) * vortexAmp;
+        const aimY = target.y + Math.sin(ang) * vortexAmp * 0.65;
+
+        const pull = 1 - Math.exp(-dt * (4.5 + gatherP * 14));
+        pt.x += (aimX - pt.x) * pull;
+        pt.y += (aimY - pt.y) * pull;
+      }
+
+      const alpha = (pt.isLight ? 0.74 : 0.82) * postFade * (0.45 + Math.sin(localP * Math.PI * 0.85) * 0.55);
+      if (alpha < 0.02) continue;
+
+      const col = pt.isLight
+        ? `rgba(${Math.min(255, mr + 18)},${Math.min(255, mg + 18)},${Math.min(255, mb + 18)},${alpha.toFixed(3)})`
+        : `rgba(${ir},${ig},${ib},${alpha.toFixed(3)})`;
+
+      // 以速度方向拉出短飛白筆觸拖絲，呈現水墨流動感
+      const dx = pt.x - pt.prevX;
+      const dy = pt.y - pt.prevY;
+      const spd = Math.hypot(dx, dy);
+      if (spd > 1.8) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = pt.size * 0.78;
+        ctx.beginPath();
+        ctx.moveTo(pt.prevX - dx * 0.5, pt.prevY - dy * 0.5);
+        ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size * 0.58, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     ctx.restore();
   }
 
   _drawPengAndSplashes(ctx, w, h, dt) {
     const m = this.myth;
     const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
 
-    // 破水飛墨粒子
-    for (let i = m.splashes.length - 1; i >= 0; i--) {
-      const sp = m.splashes[i];
-      sp.x += sp.vx * dt;
-      sp.y += sp.vy * dt;
-      sp.vy += 120 * dt;
-      sp.life -= sp.decay * dt;
-      if (sp.life <= 0) {
-        m.splashes.splice(i, 1);
-        continue;
-      }
-      ctx.fillStyle = `rgba(${ir},${ig},${ib},${(sp.life * 0.24).toFixed(3)})`;
+    // 1. 剩餘破水飛墨粒子
+    this._drawSplashesOnly(ctx, dt);
+
+    // 2. 翼尖飄落的水墨羽塵
+    for (const fm of m.featherMotes) {
+      ctx.fillStyle = fm.isLight
+        ? `rgba(${Math.min(255, mr + 16)},${Math.min(255, mg + 16)},${Math.min(255, mb + 16)},${(fm.life * 0.55).toFixed(3)})`
+        : `rgba(${ir},${ig},${ib},${(fm.life * 0.45).toFixed(3)})`;
       ctx.beginPath();
-      ctx.arc(sp.x, sp.y, sp.size * (1.2 - sp.life * 0.4), 0, Math.PI * 2);
+      ctx.arc(fm.x, fm.y, fm.size * fm.life, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 雲霧水墨拖尾
+    // 3. 雲霧水墨拖尾
     if (m.trail.length > 2) {
       ctx.save();
       for (let i = 1; i < m.trail.length; i++) {
@@ -1436,7 +1853,7 @@ export class InkAtmosphere {
         const b = m.trail[i];
         const frac = i / m.trail.length;
         ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(frac * 0.12).toFixed(3)})`;
-        ctx.lineWidth = (1 - frac) * 10 + 1.5;
+        ctx.lineWidth = (1 - frac) * 11 + 1.5;
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -1446,87 +1863,87 @@ export class InkAtmosphere {
       ctx.restore();
     }
 
-    // 繪製展翅大鵬（於 transform 後半段浮現，peng 全程翱翔）
-    const fadeIn = m.phase === 'transform' ? clamp((m.t - 0.8) / 1.2, 0, 1) : 1;
+    // 4. 繪製垂天大鵬本體（於 morph 後半段隨 180 顆粒子匯聚漸次凝結成形）
+    const fadeIn = m.phase === 'morph' ? clamp((m.t - 1.05) / 0.85, 0, 1) : 1;
     const fadeOut = m.phase === 'peng' ? clamp(1 - Math.max(0, m.t - 8.5) / 3.0, 0, 1) : 1;
     const alpha = fadeIn * fadeOut;
     if (alpha <= 0.01) return;
 
     const px = m.x * w;
     const py = m.y * h;
-    const size = Math.min(w, h) * 0.052 * (0.88 + fadeIn * 0.22);
+    const size = Math.min(w, h) * 0.062 * (0.9 + fadeIn * 0.12);
     const flap = Math.sin(this.time * 3.1);
     const flapOuter = Math.sin(this.time * 3.1 - 0.65);
 
     ctx.save();
     ctx.translate(px, py);
     ctx.scale(m.dir, 1);
-    ctx.rotate(-0.12 + flap * 0.05);
+    ctx.rotate(-0.1 + flap * 0.05);
 
     // 羽翼背後柔墨氣暈
-    const aura = ctx.createRadialGradient(0, 0, size * 0.1, 0, 0, size * 2.0);
-    aura.addColorStop(0, `rgba(${ir},${ig},${ib},${(0.14 * alpha).toFixed(3)})`);
+    const aura = ctx.createRadialGradient(0, 0, size * 0.1, 0, 0, size * 2.1);
+    aura.addColorStop(0, `rgba(${ir},${ig},${ib},${(0.15 * alpha).toFixed(3)})`);
     aura.addColorStop(1, `rgba(${ir},${ig},${ib},0)`);
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(0, 0, size * 2.0, 0, Math.PI * 2);
+    ctx.arc(0, 0, size * 2.1, 0, Math.PI * 2);
     ctx.fill();
 
     // 軀幹與昂首筆觸
-    ctx.fillStyle = `rgba(${ir},${ig},${ib},${(0.68 * alpha).toFixed(3)})`;
+    ctx.fillStyle = `rgba(${ir},${ig},${ib},${(0.76 * alpha).toFixed(3)})`;
     ctx.beginPath();
-    ctx.moveTo(size * 0.72, -size * 0.08);
-    ctx.quadraticCurveTo(size * 0.22, -size * 0.22, -size * 0.55, size * 0.06);
-    ctx.quadraticCurveTo(size * 0.15, size * 0.16, size * 0.72, -size * 0.08);
+    ctx.moveTo(size * 0.78, -size * 0.08);
+    ctx.quadraticCurveTo(size * 0.24, -size * 0.22, -size * 0.58, size * 0.06);
+    ctx.quadraticCurveTo(size * 0.16, size * 0.16, size * 0.78, -size * 0.08);
     ctx.fill();
 
-    // 雙翼（遠翼＋近翼，寫意飛白羽毛）
+    // 垂天雙翼（遠翼＋近翼，寫意飛白羽毛）
     const drawWing = (wingScale, yOffset, opacityMul, phaseLift) => {
-      const tipX = -size * 1.45 * wingScale;
-      const tipY = (-size * 0.92 * flapOuter - size * 0.28 + phaseLift) * wingScale;
-      const midX = -size * 0.42 * wingScale;
-      const midY = (-size * 0.58 * flap - size * 0.22 + phaseLift) * wingScale;
+      const tipX = -size * 1.55 * wingScale;
+      const tipY = (-size * 0.96 * flapOuter - size * 0.28 + phaseLift) * wingScale;
+      const midX = -size * 0.44 * wingScale;
+      const midY = (-size * 0.6 * flap - size * 0.22 + phaseLift) * wingScale;
 
-      ctx.fillStyle = `rgba(${ir},${ig},${ib},${(0.62 * opacityMul * alpha).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${ir},${ig},${ib},${(0.7 * opacityMul * alpha).toFixed(3)})`;
       ctx.beginPath();
-      ctx.moveTo(size * 0.28, yOffset);
+      ctx.moveTo(size * 0.3, yOffset);
       ctx.quadraticCurveTo(midX, midY, tipX, tipY);
-      ctx.quadraticCurveTo(midX - size * 0.35, midY + size * 0.36, -size * 0.22, yOffset + size * 0.12);
+      ctx.quadraticCurveTo(midX - size * 0.36, midY + size * 0.38, -size * 0.24, yOffset + size * 0.14);
       ctx.closePath();
       ctx.fill();
 
       // 羽尖寫意飛絲
-      ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(0.32 * opacityMul * alpha).toFixed(3)})`;
-      ctx.lineWidth = 1.4;
-      for (let f = 0; f < 3; f++) {
+      ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(0.38 * opacityMul * alpha).toFixed(3)})`;
+      ctx.lineWidth = 1.5;
+      for (let f = 0; f < 4; f++) {
         ctx.beginPath();
-        ctx.moveTo(tipX + f * size * 0.18, tipY + f * size * 0.1);
+        ctx.moveTo(tipX + f * size * 0.16, tipY + f * size * 0.09);
         ctx.quadraticCurveTo(
           tipX - size * 0.28,
           tipY + size * 0.14 + f * 4,
-          tipX - size * 0.52,
+          tipX - size * 0.54,
           tipY + size * 0.04 + f * 6
         );
         ctx.stroke();
       }
     };
 
-    drawWing(0.84, -size * 0.06, 0.58, -size * 0.16);
-    drawWing(1.06, size * 0.02, 1.0, 0);
+    drawWing(0.88, -size * 0.06, 0.6, -size * 0.16);
+    drawWing(1.12, size * 0.02, 1.0, 0);
 
     // 飄帶長尾羽
-    ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(0.42 * alpha).toFixed(3)})`;
-    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = `rgba(${ir},${ig},${ib},${(0.46 * alpha).toFixed(3)})`;
+    ctx.lineWidth = 2.1;
     ctx.lineCap = 'round';
     for (let t = 0; t < 2; t++) {
       ctx.beginPath();
       ctx.moveTo(-size * 0.48, size * 0.05);
       ctx.bezierCurveTo(
-        -size * 1.05,
+        -size * 1.08,
         size * (0.22 + t * 0.1) + Math.sin(this.time * 3 + t) * 7,
-        -size * 1.55,
+        -size * 1.6,
         size * (-0.08 + t * 0.18),
-        -size * 2.15,
+        -size * 2.25,
         size * (0.14 + t * 0.14)
       );
       ctx.stroke();
