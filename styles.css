@@ -12,7 +12,8 @@
   --seal-red-soft: rgba(168, 51, 40, 0.14);
   --shadow-soft: 0 10px 34px rgba(24, 28, 27, 0.08);
   --font-serif: 'Noto Serif TC', 'Songti TC', 'PingFang TC', 'PMingLiU', serif;
-  --font-calli: 'Ma Shan Zheng', 'Noto Serif TC', 'KaiTi', 'DFKai-SB', serif;
+  --font-calli: 'Ma Shan Zheng', 'Yuji Boku', 'LXGW WenKai TC', serif;
+  --font-zhuangzi: 'Yuji Boku', 'LXGW WenKai TC', 'KaiTi', 'DFKai-SB', serif;
   --ease-ink: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -834,8 +835,188 @@ button:focus-visible {
   outline-offset: 2px;
 }
 
+/* 開場宣紙莊子書法序跋 */
+.splash-zhuangzi {
+  margin: 4px 0 0;
+  padding: 6px 14px 4px 0;
+  border-right: 1px solid rgba(34, 37, 36, 0.14);
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 8px;
+  font-family: var(--font-zhuangzi);
+  font-size: clamp(0.95rem, 2.3vw, 1.12rem);
+  color: rgba(34, 37, 36, 0.78);
+  line-height: 1.5;
+}
+
+.splash-zhuangzi span {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  letter-spacing: 0.22em;
+}
+
+.splash-zhuangzi cite {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-style: normal;
+  font-family: var(--font-serif);
+  font-size: 0.72rem;
+  letter-spacing: 0.24em;
+  color: var(--ink-soft);
+  align-self: flex-end;
+  padding-top: 12px;
+}
+
+/* 畫境右上留白處：莊子《逍遙遊》動態書法題跋（向左預留右側景深滑軌空間，絕不重疊） */
+.calligraphy-stage {
+  position: fixed;
+  top: max(72px, calc(env(safe-area-inset-top, 16px) + 56px));
+  right: max(76px, calc(env(safe-area-inset-right, 16px) + 60px));
+  z-index: 18;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 12px;
+  pointer-events: none;
+  opacity: 0.88;
+  transition: opacity 0.75s var(--ease-ink), transform 0.75s var(--ease-ink);
+}
+
+.calligraphy-stage.fading {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.calligraphy-cols {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.calligraphy-col {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--font-zhuangzi);
+  font-size: clamp(1.18rem, 2.1vw, 1.58rem);
+  line-height: 1.35;
+  letter-spacing: 0.2em;
+  color: rgba(28, 31, 30, 0.86);
+  text-shadow: 0 0 14px rgba(242, 241, 236, 0.92), 0 1px 2px rgba(242, 241, 236, 0.85);
+}
+
+/* 鯤鵬破水幻化時：大字渾厚書法揮毫 */
+.calligraphy-stage.hero-mode {
+  top: max(78px, calc(env(safe-area-inset-top, 16px) + 62px));
+  opacity: 0.98;
+}
+
+.calligraphy-stage.hero-mode .calligraphy-col {
+  font-size: clamp(1.48rem, 3.0vw, 2.2rem);
+  letter-spacing: 0.22em;
+  color: rgba(20, 23, 22, 0.92);
+  text-shadow: 0 0 18px rgba(245, 244, 239, 0.96), 0 2px 6px rgba(28, 31, 30, 0.14);
+}
+
+/* 逐字暈墨落紙動畫 */
+.ink-char {
+  display: inline-block;
+  opacity: 0;
+  filter: blur(4px);
+  transform: translateY(-6px) scale(1.08);
+  animation: inkStrokeReveal 0.82s var(--ease-ink) forwards;
+}
+
+@keyframes inkStrokeReveal {
+  0% {
+    opacity: 0;
+    filter: blur(4.5px);
+    transform: translateY(-7px) scale(1.1);
+  }
+  60% {
+    opacity: 0.92;
+    filter: blur(0.4px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+.calligraphy-footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 24px;
+  opacity: 0.78;
+}
+
+.calligraphy-cite {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--font-zhuangzi);
+  font-size: 0.8rem;
+  letter-spacing: 0.26em;
+  color: rgba(58, 63, 61, 0.86);
+  text-shadow: 0 0 10px rgba(244, 243, 238, 0.92);
+}
+
+.calligraphy-seal {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--font-serif);
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--seal-red);
+  border: 1.4px solid var(--seal-red);
+  border-radius: 2px;
+  padding: 3px 2px;
+  line-height: 1.05;
+  background: rgba(168, 51, 40, 0.06);
+  transform: rotate(-1.5deg);
+}
+
+body.hud-hidden .calligraphy-stage {
+  opacity: 0 !important;
+  transform: translateY(-8px);
+}
+
 /* 響應式微調（手機直屏優先） */
 @media (max-width: 720px) {
+  .splash-zhuangzi {
+    font-size: 0.88rem;
+    gap: 5px;
+    padding-right: 10px;
+  }
+
+  .calligraphy-stage {
+    top: max(64px, calc(env(safe-area-inset-top, 14px) + 50px));
+    right: max(58px, calc(env(safe-area-inset-right, 10px) + 48px));
+    gap: 7px;
+  }
+
+  .calligraphy-cols {
+    gap: 6px;
+  }
+
+  .calligraphy-col {
+    font-size: 1.05rem;
+    letter-spacing: 0.14em;
+  }
+
+  .calligraphy-stage.hero-mode .calligraphy-col {
+    font-size: 1.32rem;
+    letter-spacing: 0.16em;
+  }
+
+  .calligraphy-cite {
+    font-size: 0.68rem;
+  }
+
   #debug-bar {
     bottom: max(82px, calc(env(safe-area-inset-bottom, 16px) + 66px));
     left: 12px;

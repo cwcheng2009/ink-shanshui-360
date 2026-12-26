@@ -264,6 +264,10 @@ export class InkAtmosphere {
     this.creaturesEnabled = Boolean(enabled);
   }
 
+  getMythPhase() {
+    return this.myth.phase;
+  }
+
   /**
    * 立即喚起「巨鯤破水躍空 → 墨粒幻化為大鵬」四階段演繹。
    */

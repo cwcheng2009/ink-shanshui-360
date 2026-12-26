@@ -10,7 +10,7 @@
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+TC:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400&family=Ma+Shan+Zheng&family=Noto+Serif+TC:wght@300;400;500;600&family=Yuji+Boku&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./styles.css">
 
   <script type="importmap">
@@ -45,6 +45,12 @@
             <span>墨</span><span>境</span><span>遊</span><span>心</span>
           </div>
         </div>
+        <blockquote class="splash-zhuangzi" aria-label="莊子逍遙遊原文節錄">
+          <span>北冥有魚，其名為鯤。</span>
+          <span>化而為鳥，其名為鵬。</span>
+          <span>怒而飛，其翼若垂天之雲。</span>
+          <cite>莊子・逍遙遊</cite>
+        </blockquote>
       </div>
 
       <div class="splash-loader">
@@ -61,7 +67,7 @@
 
       <p class="splash-tips">
         拖曳環繞山水・滾輪／雙指／W·S 走進走遠<br>
-        輕點水面起墨漪・按「入景」可自由步入村莊山水
+        輕點水面起墨漪引舟・按「鯤鵬」觀墨粒化鵬
       </p>
     </div>
   </section>
@@ -115,6 +121,15 @@
         <div id="compass-bead" class="compass-bead"></div>
       </div>
     </nav>
+
+    <!-- 畫境右上留白處：莊子《逍遙遊》動態書法題跋（隨景致與鯤鵬蛻變逐字暈墨揮毫） -->
+    <aside id="calligraphy-stage" class="calligraphy-stage" aria-live="polite" aria-label="莊子逍遙遊書法題跋">
+      <div id="calligraphy-cols" class="calligraphy-cols"></div>
+      <div class="calligraphy-footer">
+        <span class="calligraphy-cite">莊子・逍遙遊</span>
+        <span class="calligraphy-seal" aria-hidden="true">逍遙</span>
+      </div>
+    </aside>
 
     <!-- 右側進退景深遊歷鈕（長按即可流暢走進／走遠，自由入景時顯示升降） -->
     <aside class="depth-rail" aria-label="景深進退控制">

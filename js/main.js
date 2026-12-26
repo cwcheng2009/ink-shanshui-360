@@ -64,8 +64,57 @@ const btnStepOut = document.getElementById('btn-step-out');
 const btnElevUp = document.getElementById('btn-elev-up');
 const btnElevDown = document.getElementById('btn-elev-down');
 const depthBead = document.getElementById('depth-bead');
+const calligraphyStage = document.getElementById('calligraphy-stage');
+const calligraphyCols = document.getElementById('calligraphy-cols');
 const toastEl = document.getElementById('toast');
 const debugBar = document.getElementById('debug-bar');
+
+// 莊子《逍遙遊》原文書法題跋：依 360° 四景與鯤鵬蛻變四階段動態揮毫
+const ZHUANGZI_LANDMARK_VERSES = {
+  '-250': ['北冥有魚，其名為鯤', '鯤之大，不知其幾千里也'],
+  '-117': ['水之積也不厚', '則其負大舟也無力'],
+  '-25': ['野馬也，塵埃也', '生物之以息相吹也'],
+  '32': ['天之蒼蒼，其正色邪', '其遠而無所至極邪'],
+};
+
+const ZHUANGZI_MYTH_VERSES = {
+  breach: ['北冥有魚，其名為鯤', '化而為鳥，其名為鵬'],
+  morph: ['怒而飛', '其翼若垂天之雲'],
+  peng: ['水擊三千里', '摶扶搖而上者九萬里'],
+};
+
+let activeCalligraphyKey = '';
+let calligraphySwapTimer = null;
+
+function setCalligraphyVerse(key, lines, heroMode = false) {
+  if (key === activeCalligraphyKey) return;
+  activeCalligraphyKey = key;
+  clearTimeout(calligraphySwapTimer);
+  calligraphyStage.classList.add('fading');
+
+  calligraphySwapTimer = setTimeout(() => {
+    calligraphyCols.innerHTML = '';
+    calligraphyStage.classList.toggle('hero-mode', heroMode);
+
+    let charIndex = 0;
+    const stepMs = heroMode ? 78 : 64;
+    for (const line of lines) {
+      const col = document.createElement('div');
+      col.className = 'calligraphy-col';
+      for (const ch of [...line]) {
+        const span = document.createElement('span');
+        span.className = 'ink-char';
+        span.textContent = ch;
+        span.style.animationDelay = `${charIndex * stepMs}ms`;
+        col.appendChild(span);
+        charIndex++;
+      }
+      calligraphyCols.appendChild(col);
+    }
+
+    calligraphyStage.classList.remove('fading');
+  }, 240);
+}
 
 if (params.get('debug') === '1') {
   debugBar.classList.add('open');
@@ -688,6 +737,18 @@ function tick(now) {
       }
     }
     landmarkBtns.forEach((btn) => btn.classList.toggle('active', btn === nearestBtn));
+
+    // 同步右上留白處的莊子《逍遙遊》動態書法題跋（鯤鵬蛻變時切換為大字揮毫，平時隨四景靜雅更迭）
+    if (hasEntered) {
+      const mythPhase = atmosphere.getMythPhase();
+      if (ZHUANGZI_MYTH_VERSES[mythPhase]) {
+        setCalligraphyVerse(`myth:${mythPhase}`, ZHUANGZI_MYTH_VERSES[mythPhase], true);
+      } else {
+        const lmYaw = nearestBtn.dataset.yaw;
+        const lines = ZHUANGZI_LANDMARK_VERSES[lmYaw] || ZHUANGZI_LANDMARK_VERSES['-250'];
+        setCalligraphyVerse(`lm:${lmYaw}`, lines, false);
+      }
+    }
   }
 
   const depthRatio = clamp((renderPush - lim.pushMin) / (lim.pushMax - lim.pushMin), 0, 1);
