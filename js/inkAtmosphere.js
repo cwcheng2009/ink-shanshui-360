@@ -481,27 +481,32 @@ export class InkAtmosphere {
       const rowAlpha = baseVis * (0.1 + persp * 0.24) * (0.75 + snd.mid * 0.45);
       const specBinOffset = (r * 2) % (spec ? spec.length : 1);
 
-      // 1. 淡墨水波紋主線
-      ctx.beginPath();
+      // 1. 淡墨水波紋主線（使用平滑二次貝茲曲線呈現自然流體波紋）
+      const pts = [];
       for (let c = 0; c <= cols; c++) {
         const u = c / cols;
         const x = u * w;
         const specVal = spec
           ? spec[(Math.floor(u * (spec.length - 1)) + specBinOffset) % spec.length]
           : energy * 0.5;
-
-        // 兩端柔化，中央水面波紋最為豐沛
         const edgeEnv = Math.sin(u * Math.PI);
         const wave1 = Math.sin((x - this.waterScrollX) * freq + this.waterPhase + r * 0.9);
         const wave2 = Math.cos(
           (x - this.waterScrollX) * freq * 2.15 - this.waterPhase * 1.45 + r * 1.7
         );
         const localAmp = amp * (0.45 + specVal * 1.15) * (0.35 + edgeEnv * 0.65);
-        const y = yBase + (wave1 * 0.65 + wave2 * 0.35) * localAmp;
-
-        if (c === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        pts.push([x, yBase + (wave1 * 0.65 + wave2 * 0.35) * localAmp]);
       }
+
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let c = 1; c < pts.length - 1; c++) {
+        const mx = (pts[c][0] + pts[c + 1][0]) * 0.5;
+        const my = (pts[c][1] + pts[c + 1][1]) * 0.5;
+        ctx.quadraticCurveTo(pts[c][0], pts[c][1], mx, my);
+      }
+      const lastPt = pts[pts.length - 1];
+      ctx.lineTo(lastPt[0], lastPt[1]);
 
       ctx.strokeStyle = `rgba(${ir},${ig},${ib},${clamp(rowAlpha, 0, 0.44).toFixed(3)})`;
       ctx.lineWidth = 0.8 + persp * (1.2 + snd.bass * 1.1);
@@ -509,24 +514,15 @@ export class InkAtmosphere {
 
       // 2. 伴隨一道高頻宣白水光波脊（呈現水面受聲震盪的細膩光紋）
       if (energy > 0.14) {
+        const dyGlint = 2.0 + persp * 2.4;
         ctx.beginPath();
-        for (let c = 0; c <= cols; c++) {
-          const u = c / cols;
-          const x = u * w;
-          const specVal = spec
-            ? spec[(Math.floor(u * (spec.length - 1)) + specBinOffset) % spec.length]
-            : energy * 0.5;
-          const edgeEnv = Math.sin(u * Math.PI);
-          const wave = Math.sin((x - this.waterScrollX) * freq + this.waterPhase + r * 0.9 + 0.55);
-          const y =
-            yBase +
-            2.2 +
-            persp * 2.6 +
-            wave * amp * (0.4 + specVal * 1.0) * (0.35 + edgeEnv * 0.65);
-
-          if (c === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+        ctx.moveTo(pts[0][0], pts[0][1] + dyGlint);
+        for (let c = 1; c < pts.length - 1; c++) {
+          const mx = (pts[c][0] + pts[c + 1][0]) * 0.5;
+          const my = (pts[c][1] + pts[c + 1][1]) * 0.5 + dyGlint;
+          ctx.quadraticCurveTo(pts[c][0], pts[c][1] + dyGlint, mx, my);
         }
+        ctx.lineTo(lastPt[0], lastPt[1] + dyGlint);
         const glintAlpha = clamp(
           (0.08 + snd.high * 0.28 + snd.mid * 0.16) * (0.45 + persp * 0.65) * baseVis,
           0,
@@ -559,21 +555,21 @@ export class InkAtmosphere {
 
     // 1. 流動雲煙帶（隨聲音能量加速飄移、低頻膨脹翻湧、突波受風吹捲）
     const soundLevel = snd.level;
-    const windBoost = 1 + soundLevel * 4.4 + snd.high * 2.8 + this.acousticGust * 3.2 + seam * 1.1;
-    const globalBoost = ambientMist + seam * 0.82 + soundLevel * 0.44 + snd.bass * 0.24;
+    const windBoost = 1 + soundLevel * 4.8 + snd.high * 3.0 + this.acousticGust * 3.5 + seam * 1.1;
+    const globalBoost = ambientMist + seam * 0.82 + soundLevel * 0.48 + snd.bass * 0.28;
 
     for (const c of this.mistClouds) {
       c.x += c.speed * windBoost * dt - yawDelta * 0.0022 * c.depth;
       if (c.x > 1.34) c.x -= 1.68;
       if (c.x < -0.34) c.x += 1.68;
 
-      // 聲音低頻讓雲霧向上緩緩蒸騰翻湧，中頻讓雲帶產生柔和波浪起伏
-      const soundLift = -(snd.bass * 34 + this.acousticGust * 18) * c.depth;
+      // 聲音低頻讓雲霧向上蒸騰翻湧，中頻讓雲帶產生有機波浪起伏，高頻激起水平微捲
+      const soundLift = -(snd.bass * 42 + this.acousticGust * 22) * c.depth;
       const soundUndulate =
-        Math.sin(this.time * (0.45 + snd.mid * 2.6) + c.phase) * (0.012 + soundLevel * 0.034);
+        Math.sin(this.time * (0.45 + snd.mid * 2.8) + c.phase) * (0.012 + soundLevel * 0.042);
       const soundSwirlX =
-        Math.cos(this.time * (0.6 + snd.high * 2.8) + c.phase * 1.3) *
-        (soundLevel * 22 + this.acousticGust * 16) *
+        Math.cos(this.time * (0.6 + snd.high * 3.0) + c.phase * 1.3) *
+        (soundLevel * 28 + this.acousticGust * 20) *
         c.depth;
 
       const px = c.x * w + c.offsetX + soundSwirlX;
@@ -597,12 +593,12 @@ export class InkAtmosphere {
       c.offsetY *= Math.exp(-dt * 1.1);
       c.disperse = Math.max(0, c.disperse - dt * 0.38);
 
-      const alpha = clamp(c.alpha * globalBoost * (1 - c.disperse * 0.72), 0, 0.8);
+      const alpha = clamp(c.alpha * globalBoost * (1 - c.disperse * 0.72), 0, 0.82);
       if (alpha < 0.008) continue;
 
-      const scaleBreath = 1 + snd.bass * 0.52 + soundLevel * 0.22 + seam * 0.42;
+      const scaleBreath = 1 + snd.bass * 0.6 + soundLevel * 0.28 + seam * 0.42;
       const drawW = w * c.scaleX * scaleBreath;
-      const drawH = h * c.scaleY * (1 + snd.bass * 0.46 + seam * 0.35);
+      const drawH = h * c.scaleY * (1 + snd.bass * 0.52 + seam * 0.35);
 
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -616,50 +612,55 @@ export class InkAtmosphere {
       ctx.restore();
     }
 
-    // 2. 聲捲流雲墨絲（隨聲音頻譜彎捲、舒展的寫意煙帶，讓聲音對煙霧的塑形一眼可見）
-    const ribbonEnergy = clamp(soundLevel * 1.15 + this.acousticGust * 0.35, 0, 1.3);
-    if (ribbonEnergy > 0.06) {
+    // 2. 聲湧山嵐柔煙團（以無硬邊雲霧柔點與淡墨氣暈呈現聲音催動的山谷升騰煙嵐）
+    const plumeEnergy = clamp(soundLevel * 1.2 + this.acousticGust * 0.4, 0, 1.35);
+    if (plumeEnergy > 0.08) {
       ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      const steps = 26;
+      for (let i = 0; i < this.smokeRibbons.length; i++) {
+        const rb = this.smokeRibbons[i];
+        rb.phase += dt * (rb.speed + plumeEnergy * 1.6 + snd.mid * 1.2);
+        const sBin = snd.spectrum
+          ? snd.spectrum[Math.floor((i / this.smokeRibbons.length) * (snd.spectrum.length - 1))]
+          : plumeEnergy * 0.5;
 
-      for (const rb of this.smokeRibbons) {
-        rb.phase += dt * (rb.speed + ribbonEnergy * 2.1 + snd.mid * 1.4);
-        const y0 = h * rb.yBase - snd.bass * 26 * rb.depth;
-        const curlAmp = (10 + ribbonEnergy * 42 + snd.mid * 28) * rb.depth;
-        const thickness = (14 + snd.bass * 36 + ribbonEnergy * 18) * rb.depth;
-
-        const rCol = Math.round(lerp(Math.min(255, mr + 12), ir, rb.inkMix));
-        const gCol = Math.round(lerp(Math.min(255, mg + 12), ig, rb.inkMix));
-        const bCol = Math.round(lerp(Math.min(255, mb + 12), ib, rb.inkMix));
-        const ribbonAlpha = clamp((0.03 + ribbonEnergy * 0.22) * (0.7 + rb.depth * 0.35), 0, 0.32);
-
-        ctx.beginPath();
-        for (let i = 0; i <= steps; i++) {
-          const u = i / steps;
-          const x = -w * 0.08 + u * w * 1.16;
-          const sBin = snd.spectrum
-            ? snd.spectrum[Math.floor(u * (snd.spectrum.length - 1))]
-            : ribbonEnergy * 0.5;
+        // 每股煙嵐由 4 團柔邊雲霧貼圖交錯蒸騰，完全無硬線條
+        for (let k = 0; k < 4; k++) {
+          const u = ((rb.phase * 0.08 + k * 0.27 + i * 0.13) % 1.3) - 0.15;
+          const x = u * w + Math.sin(rb.phase + k * 1.7) * (18 + snd.high * 28);
           const y =
-            y0 +
-            Math.sin(u * Math.PI * 2.4 + rb.phase - this.waterScrollX * 0.004) *
-              curlAmp *
-              (0.5 + sBin * 0.9) +
-            Math.cos(u * Math.PI * 4.2 - rb.phase * 1.35) * (snd.high * 18 * rb.depth);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
+            h * rb.yBase -
+            (snd.bass * 38 + sBin * 32) * rb.depth +
+            Math.cos(rb.phase * 0.85 + k * 2.1 + u * 4.0) * (12 + snd.mid * 24);
+
+          const pW = Math.max(150, w * (0.22 + k * 0.05)) * (0.85 + snd.bass * 0.5 + sBin * 0.35);
+          const pH = Math.max(68, h * (0.09 + (k % 2) * 0.04)) * (0.85 + plumeEnergy * 0.42);
+          const pAlpha = clamp(
+            (0.05 + plumeEnergy * 0.22 + sBin * 0.14) * Math.sin(clamp((u + 0.15) / 1.3, 0, 1) * Math.PI),
+            0,
+            0.34
+          );
+          if (pAlpha < 0.01) continue;
+
+          if (rb.inkMix > 0) {
+            // 柔邊淡墨煙暈（呼應遠山墨氣）
+            const rx = pW * 0.48;
+            const g = ctx.createRadialGradient(x, y, rx * 0.08, x, y, rx);
+            g.addColorStop(0, `rgba(${ir},${ig},${ib},${(pAlpha * 0.26).toFixed(3)})`);
+            g.addColorStop(0.55, `rgba(${mr},${mg},${mb},${(pAlpha * 0.38).toFixed(3)})`);
+            g.addColorStop(1, `rgba(${mr},${mg},${mb},0)`);
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.scale(1, pH / pW);
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(0, 0, rx, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          } else {
+            ctx.globalAlpha = pAlpha;
+            ctx.drawImage(this.cloudSprites[(i + k) % 3], x - pW * 0.5, y - pH * 0.5, pW, pH);
+          }
         }
-
-        // 外層柔煙寬暈＋內層流絲
-        ctx.strokeStyle = `rgba(${rCol},${gCol},${bCol},${(ribbonAlpha * 0.45).toFixed(3)})`;
-        ctx.lineWidth = thickness * 1.85;
-        ctx.stroke();
-
-        ctx.strokeStyle = `rgba(${rCol},${gCol},${bCol},${ribbonAlpha.toFixed(3)})`;
-        ctx.lineWidth = thickness * 0.65;
-        ctx.stroke();
       }
       ctx.restore();
     }
