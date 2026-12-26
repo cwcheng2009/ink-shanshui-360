@@ -27,7 +27,7 @@ export class SplatEngine {
     this.qualityScale = this.isMobile ? 1.15 : 1.5;
 
     // 智慧按需重繪狀態（靜態山水未移動時不重複算圖，省電且避免軟體算圖卡死）
-    this._lastState = { yaw: NaN, pitch: NaN, push: NaN, w: 0, h: 0 };
+    this._lastState = { yaw: NaN, pitch: NaN, push: NaN, strafe: 0, elevate: 0, zoomMul: 1, w: 0, h: 0 };
     this._settleFrames = 8; // 鏡頭靜止後多畫幾幀讓 Spark 排序完成
     this._slowFrameStreak = 0;
     this._lastRenderTimestamp = 0;
@@ -193,7 +193,7 @@ export class SplatEngine {
   /**
    * 渲染單一影格（具備鏡頭異動偵測與慢機自動降解析度保護）。
    */
-  render(yaw, pitch, push, { allowRender = true } = {}) {
+  render(yaw, pitch, push, { allowRender = true, strafe = 0, elevate = 0, zoomMul = 1 } = {}) {
     if (!this.sceneData) return { views: [], mist: 0, yaw, pendingSegment: false };
 
     const w = window.innerWidth;
@@ -213,6 +213,9 @@ export class SplatEngine {
       Math.abs(yaw - this._lastState.yaw) > 0.008 ||
       Math.abs(pitch - this._lastState.pitch) > 0.004 ||
       Math.abs(push - this._lastState.push) > 0.0005 ||
+      Math.abs(strafe - this._lastState.strafe) > 0.0005 ||
+      Math.abs(elevate - this._lastState.elevate) > 0.0005 ||
+      Math.abs(zoomMul - this._lastState.zoomMul) > 0.0005 ||
       w !== this._lastState.w ||
       h !== this._lastState.h;
 
@@ -248,14 +251,18 @@ export class SplatEngine {
         // 下層永遠不透明；上層依交界權重疊加融合（若下層尚未載入完成則先以滿不透明度呈現避免閃白）
         l.renderer.domElement.style.opacity = i === 0 || !bottomReady ? '1' : String(v.weight);
 
-        place(l.camera, this.sceneData, this.segments[v.segment], v.yaw, pitch, push, aspect);
+        place(l.camera, this.sceneData, this.segments[v.segment], v.yaw, pitch, push, aspect, {
+          strafe,
+          elevate,
+          zoomMul,
+        });
         l.renderer.render(l.world, l.camera);
       });
 
       const renderMs = performance.now() - t0;
       this._lastRenderTimestamp = nowMs;
       this._settleFrames--;
-      this._lastState = { yaw, pitch, push, w, h };
+      this._lastState = { yaw, pitch, push, strafe, elevate, zoomMul, w, h };
 
       // 動態解析度保護：若持續單幀耗時過長，自動適度調降畫素比維持互動流暢
       if (renderMs > 95 && this.qualityScale > 0.6) {

@@ -43,10 +43,13 @@ const _center = new THREE.Vector3();
  * scene: camera.json 的 full360 或 single
  * seg: 該段落設定
  * yaw: 角度（度）
- * pitch: 使用者額外仰俯角（度，限制 ±3°）
- * push: 推近量（0–0.2）
+ * pitch: 使用者額外仰俯角（度，畫卷模式限制 ±3°，自由入景可擴大）
+ * push: 前進／後退量（正值走進、負值走遠）
+ * aspect: 視窗寬高比
+ * extra: { strafe, elevate, zoomMul } 可選自由入景位移與微幅光學變焦倍率
  */
-export function place(camera, scene, seg, yaw, pitch, push, aspect) {
+export function place(camera, scene, seg, yaw, pitch, push, aspect, extra = {}) {
+  const { strafe = 0, elevate = 0, zoomMul = 1 } = extra;
   const f = scene.focus;
   const rx = (pitch + along(seg.tilt, yaw, seg.tilt_default)) * RAD;
   const ry = (yaw + along(seg.turn, yaw, 0)) * RAD;
@@ -56,8 +59,8 @@ export function place(camera, scene, seg, yaw, pitch, push, aspect) {
 
   _pos
     .set(
-      along(seg.shift, yaw, 0),
-      along(seg.lift, yaw, 0),
+      along(seg.shift, yaw, 0) + strafe,
+      along(seg.lift, yaw, 0) + elevate,
       along(seg.reach, yaw, 1) - push
     )
     .multiplyScalar(f)
@@ -68,11 +71,12 @@ export function place(camera, scene, seg, yaw, pitch, push, aspect) {
   camera.quaternion.copy(_quat);
 
   // 原圖是橫幅；手機直拿時保留高度裁左右，寬螢幕時保留寬度
-  const wide = Math.tan(Math.atan(scene.image_width / 2 / scene.focal_px / seg.zoom));
+  const effZoom = seg.zoom * Math.max(0.75, zoomMul);
+  const wide = Math.tan(Math.atan(scene.image_width / 2 / scene.focal_px / effZoom));
   const high = (wide * scene.image_height) / scene.image_width;
   camera.aspect = aspect;
   camera.fov = (2 * Math.atan(Math.min(high, wide / aspect))) / RAD;
-  camera.near = 0.05;
+  camera.near = 0.03;
   camera.far = 1000;
   camera.updateProjectionMatrix();
 }

@@ -675,15 +675,125 @@ body {
   opacity: 0;
 }
 
+/* 右側宣紙進退景深滑軌 */
+.depth-rail {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right, 16px));
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 6px;
+  border-radius: 999px;
+  background: var(--paper-glass);
+  border: 1px solid var(--ink-line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 24px rgba(24, 28, 27, 0.06);
+  pointer-events: auto;
+  transition: opacity 0.5s var(--ease-ink), transform 0.5s var(--ease-ink);
+}
+
+.depth-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  font-size: 0.78rem;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none;
+  transition: background 0.2s, color 0.2s, transform 0.15s;
+}
+
+.depth-btn:hover {
+  background: rgba(34, 37, 36, 0.08);
+}
+
+.depth-btn:active,
+.depth-btn.holding {
+  background: var(--ink-deep);
+  color: #f6f5f0;
+  transform: scale(0.92);
+}
+
+.depth-track {
+  position: relative;
+  width: 3px;
+  height: 68px;
+  border-radius: 2px;
+  background: rgba(34, 37, 36, 0.14);
+}
+
+.depth-bead {
+  position: absolute;
+  left: 50%;
+  top: 72%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink-deep);
+  border: 1.5px solid #f7f6f1;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(34, 37, 36, 0.28);
+  transition: top 0.08s linear, background 0.3s;
+}
+
+body.freewalk-mode .depth-bead {
+  background: var(--seal-red);
+}
+
+.elev-group {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+body.freewalk-mode .elev-group {
+  display: flex;
+}
+
+.depth-sep {
+  width: 16px;
+  height: 1px;
+  background: var(--ink-line);
+  margin: 2px 0;
+}
+
+.depth-sub {
+  font-size: 0.72rem;
+  color: var(--ink-mid);
+}
+
+.dock-btn.freewalk-on {
+  background: rgba(168, 51, 40, 0.14);
+  border-color: rgba(168, 51, 40, 0.36);
+  color: var(--seal-red);
+}
+
 /* 隱藏介面模式（保留右上角靜音與顯欄鈕） */
 body.hud-hidden .top-brand,
 body.hud-hidden .compass-scroll,
 body.hud-hidden .dock-wrap,
+body.hud-hidden .depth-rail,
 body.hud-hidden .gesture-hint,
 body.hud-hidden .bg-loader-badge {
   opacity: 0 !important;
   pointer-events: none !important;
   transform: translateY(10px);
+}
+
+body.hud-hidden .depth-rail {
+  transform: translate(14px, -50%);
 }
 
 body.hud-hidden .compass-scroll {
@@ -765,17 +875,42 @@ button:focus-visible {
     justify-content: center;
   }
 
+  .depth-rail {
+    right: max(10px, env(safe-area-inset-right, 10px));
+    padding: 6px 4px;
+    gap: 5px;
+  }
+
+  .depth-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 0.74rem;
+  }
+
+  .depth-track {
+    height: 52px;
+  }
+
   .dock {
-    gap: 2px;
+    gap: 1px;
     padding: 5px 6px;
-    max-width: calc(100vw - 20px);
+    max-width: calc(100vw - 16px);
+  }
+
+  .dock-divider {
+    display: none;
   }
 
   .dock-btn {
-    padding: 8px 10px;
-    font-size: 0.76rem;
-    letter-spacing: 0.08em;
-    gap: 4px;
+    padding: 8px 6px;
+    font-size: 0.72rem;
+    letter-spacing: 0.02em;
+    gap: 2px;
+  }
+
+  .dock-btn svg {
+    width: 13px;
+    height: 13px;
   }
 
   .bg-loader-badge {
@@ -784,6 +919,6 @@ button:focus-visible {
   }
 
   .gesture-hint {
-    font-size: 0.7rem;
+    font-size: 0.68rem;
   }
 }

@@ -1,4 +1,4 @@
-// 煙雨水鄉 360° 網頁水墨遊歷主控器
+// 煙雨水鄉 360° 網頁水墨遊歷主控器（支援「畫卷模式」安全深廣推拉 ＋「自由入景」深度步入山水）
 import { SplatEngine } from './splatEngine.js';
 import { AudioEngine } from './audioEngine.js';
 import { InkAtmosphere, SEASONS } from './inkAtmosphere.js';
@@ -7,8 +7,26 @@ import { clamp, normalizeCompassAngle, shortestAngleDelta } from './camera.js';
 const params = new URLSearchParams(location.search);
 const isFull360 = params.get('scene') !== 'single';
 const INITIAL_YAW = Number(params.get('yaw') ?? (isFull360 ? -250 : 0));
-const PITCH_LIMIT = 3.0; // 上下限制 ±3 度，避免看見重建空洞
-const PUSH_MAX = 0.2;    // 推近限制 0–0.2
+
+// 兩種鏡頭遊歷範圍設定
+const MODE_LIMITS = {
+  scroll: {
+    pitch: 4.0,
+    pushMin: -0.14, // 可適度後退遠眺全景
+    pushMax: 0.38,  // 安全走近，兼顧畫面完整不破圖
+    strafe: 0,
+    elevateMin: 0,
+    elevateMax: 0,
+  },
+  freewalk: {
+    pitch: 26.0,
+    pushMin: -0.5,  // 大幅退遠俯看水鄉
+    pushMax: 1.35,  // 深入走進水面、拱橋與村莊山水中
+    strafe: 0.55,   // 左右橫移漫步
+    elevateMin: -0.25,
+    elevateMax: 0.36,
+  },
+};
 
 // DOM 元素
 const stageWrap = document.getElementById('stage-wrap');
@@ -31,6 +49,7 @@ const muteLabel = document.getElementById('mute-label');
 const btnHudToggle = document.getElementById('btn-hud-toggle');
 const hudToggleLabel = document.getElementById('hud-toggle-label');
 const btnRoam = document.getElementById('btn-roam');
+const btnFreewalk = document.getElementById('btn-freewalk');
 const btnSeason = document.getElementById('btn-season');
 const seasonBtnLabel = document.getElementById('season-btn-label');
 const brandSeason = document.getElementById('brand-season');
@@ -40,6 +59,11 @@ const btnKunpeng = document.getElementById('btn-kunpeng');
 const btnMic = document.getElementById('btn-mic');
 const micMeter = document.getElementById('mic-meter');
 const btnReset = document.getElementById('btn-reset');
+const btnStepIn = document.getElementById('btn-step-in');
+const btnStepOut = document.getElementById('btn-step-out');
+const btnElevUp = document.getElementById('btn-elev-up');
+const btnElevDown = document.getElementById('btn-elev-down');
+const depthBead = document.getElementById('depth-bead');
 const toastEl = document.getElementById('toast');
 const debugBar = document.getElementById('debug-bar');
 
@@ -53,6 +77,7 @@ const atmosphere = new InkAtmosphere(atmosphereCanvas);
 
 let hasEntered = false;
 let autoRoam = false;
+let freeWalk = false;
 let hintDismissed = false;
 let hudHidden = false;
 let toastTimer = null;
@@ -61,20 +86,35 @@ let toastTimer = null;
 let yaw = INITIAL_YAW;
 let pitch = 0;
 let push = 0;
+let strafe = 0;
+let elevate = 0;
+
 let goalYaw = INITIAL_YAW;
 let goalPitch = 0;
 let goalPush = 0;
+let goalStrafe = 0;
+let goalElevate = 0;
 let sceneData = null;
 
+// 右側進退／升降長按狀態
+const holdActions = { stepIn: false, stepOut: false, elevUp: false, elevDown: false };
+
+function getLimits() {
+  return freeWalk ? MODE_LIMITS.freewalk : MODE_LIMITS.scroll;
+}
+
 function limitCamera() {
+  const lim = getLimits();
   if (!isFull360 && sceneData) {
     goalYaw = clamp(goalYaw, sceneData.yaw_min + 3, sceneData.yaw_max - 3);
   }
-  goalPitch = clamp(goalPitch, -PITCH_LIMIT, PITCH_LIMIT);
-  goalPush = clamp(goalPush, 0, PUSH_MAX);
+  goalPitch = clamp(goalPitch, -lim.pitch, lim.pitch);
+  goalPush = clamp(goalPush, lim.pushMin, lim.pushMax);
+  goalStrafe = clamp(goalStrafe, -lim.strafe, lim.strafe);
+  goalElevate = clamp(goalElevate, lim.elevateMin, lim.elevateMax);
 }
 
-function showToast(msg, durationMs = 2800) {
+function showToast(msg, durationMs = 3000) {
   toastEl.textContent = msg;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
@@ -92,6 +132,28 @@ function setAutoRoam(enabled, silent = false) {
   btnRoam.classList.toggle('active', autoRoam);
   if (!silent) {
     showToast(autoRoam ? '已啟緩步漫遊・隨時拖曳可接管視角' : '已暫停自動漫遊');
+  }
+}
+
+function setFreeWalk(enabled, silent = false) {
+  freeWalk = Boolean(enabled);
+  document.body.classList.toggle('freewalk-mode', freeWalk);
+  btnFreewalk.classList.toggle('freewalk-on', freeWalk);
+  btnFreewalk.setAttribute('aria-pressed', String(freeWalk));
+
+  if (freeWalk) {
+    if (autoRoam) setAutoRoam(false, true);
+    if (!silent) {
+      showToast('自由入景已啟・滾輪／W·S／右側「進退升降」可深入山水（近處邊緣可能見重建空隙）', 4200);
+    }
+  } else {
+    // 切回畫卷模式時絲滑收斂回完整無破圖範圍
+    goalStrafe = 0;
+    goalElevate = 0;
+    limitCamera();
+    if (!silent) {
+      showToast('已切回畫卷模式・維持完整山水構圖');
+    }
   }
 }
 
@@ -123,8 +185,7 @@ const engine = new SplatEngine(stageWrap, {
     if (isPrimary && !hasEntered) {
       const pct = Math.max(6, Math.round(primaryRatio * 100));
       splashProgressFill.style.width = `${pct}%`;
-      splashStatus.textContent =
-        pct < 100 ? `初景渲染中… ${pct}%` : '初景已成，請入畫中';
+      splashStatus.textContent = pct < 100 ? `初景渲染中… ${pct}%` : '初景已成，請入畫中';
     }
     if (readyCount < totalCount) {
       bgLoaderText.textContent = `遠景補筆中 ${readyCount}/${totalCount}`;
@@ -132,9 +193,9 @@ const engine = new SplatEngine(stageWrap, {
   },
   onInitialReady: ({ total }) => {
     splashProgressFill.style.width = '100%';
-    splashStatus.textContent = total > 1 ? '初景已成・其餘三景將於背景續載' : '畫卷已成，請入畫中';
+    splashStatus.textContent =
+      total > 1 ? '初景已成・其餘三景將於背景續載' : '畫卷已成，請入畫中';
     enterBtn.disabled = false;
-    // 預先繪製第一幀，讓宣紙遮罩背後透出淡淡山水輪廓
     engine.render(yaw, pitch, push);
   },
   onAllReady: () => {
@@ -166,11 +227,9 @@ async function enterPainting() {
   splash.classList.add('entered');
   hud.classList.add('visible');
 
-  // 使用者點擊後啟動配樂（符合手機與瀏覽器政策）
   await audio.startBgm();
   updateMuteUi(audio.isMuted);
 
-  // 入畫片刻啟動柔和漫遊（軟體渲染環境下則由使用者手動探索以維持最高流暢度）
   setTimeout(() => {
     if (!hintDismissed && !engine.isSoftwareWebGL) setAutoRoam(true, true);
   }, 1600);
@@ -179,7 +238,7 @@ async function enterPainting() {
 enterBtn.addEventListener('click', enterPainting);
 
 // ========================
-// 滑鼠與手機多指觸控（環繞、推近、撥霧、點水成漪）
+// 滑鼠與手機多指觸控（環繞、進退、撥霧、點水成漪）
 // ========================
 const pointers = new Map();
 let pinchGap = 0;
@@ -206,7 +265,6 @@ gestureLayer.addEventListener('pointerdown', (e) => {
     tapCandidate = null;
   }
 
-  // 收起已展開的四時浮窗
   seasonPopover.classList.remove('open');
   btnSeason.setAttribute('aria-expanded', 'false');
 });
@@ -214,10 +272,14 @@ gestureLayer.addEventListener('pointerdown', (e) => {
 gestureLayer.addEventListener('pointermove', (e) => {
   if (!hasEntered) return;
 
-  // 滑鼠游移（未按下）時也能輕輕撥散水墨雲霧
   if (!pointers.has(e.pointerId)) {
     if (e.pointerType === 'mouse' && lastHoverX !== null) {
-      atmosphere.addPointerSweep(e.clientX, e.clientY, (e.clientX - lastHoverX) * 0.7, (e.clientY - lastHoverY) * 0.7);
+      atmosphere.addPointerSweep(
+        e.clientX,
+        e.clientY,
+        (e.clientX - lastHoverX) * 0.7,
+        (e.clientY - lastHoverY) * 0.7
+      );
     }
     lastHoverX = e.clientX;
     lastHoverY = e.clientY;
@@ -238,8 +300,8 @@ gestureLayer.addEventListener('pointermove', (e) => {
   }
 
   if (pointers.size === 1) {
-    const yawSensitivity = window.innerWidth < 720 ? 72 : 60;
-    const pitchSensitivity = 8;
+    const yawSensitivity = window.innerWidth < 720 ? 74 : 62;
+    const pitchSensitivity = freeWalk ? 36 : 11;
     if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
       if (autoRoam && tapCandidate?.moved) setAutoRoam(false, true);
       dismissHint();
@@ -251,7 +313,8 @@ gestureLayer.addEventListener('pointermove', (e) => {
     const [a, b] = [...pointers.values()];
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     if (pinchGap > 0) {
-      goalPush += (dist - pinchGap) / 1150;
+      const pinchDivisor = freeWalk ? 320 : 480;
+      goalPush += (dist - pinchGap) / pinchDivisor;
       limitCamera();
     }
     pinchGap = dist;
@@ -278,26 +341,78 @@ function handlePointerEnd(e) {
 gestureLayer.addEventListener('pointerup', handlePointerEnd);
 gestureLayer.addEventListener('pointercancel', handlePointerEnd);
 
-// 防止滑鼠滾輪造成頁面捲動，改為平滑推近
+// 滾輪平滑走進／走遠（大幅提高手感靈敏度）
 gestureLayer.addEventListener(
   'wheel',
   (e) => {
     if (!hasEntered) return;
     e.preventDefault();
-    goalPush -= e.deltaY * 0.00028;
+    const wheelRate = freeWalk ? 0.00125 : 0.00072;
+    goalPush -= e.deltaY * wheelRate;
     limitCamera();
     dismissHint();
   },
   { passive: false }
 );
 
-// 防止 Safari 雙指縮放手勢破壞畫面
 ['gesturestart', 'gesturechange', 'gestureend'].forEach((evt) => {
   window.addEventListener(evt, (e) => e.preventDefault(), { passive: false });
 });
 
+// 右側「進／退／升／降」長按與單點綁定
+function bindHoldButton(el, keyName, tapStepFn) {
+  let heldMs = 0;
+  let downAt = 0;
+
+  const stop = () => {
+    if (!holdActions[keyName]) return;
+    holdActions[keyName] = false;
+    el.classList.remove('holding');
+    heldMs = performance.now() - downAt;
+    if (heldMs < 190 && tapStepFn) tapStepFn();
+  };
+
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    el.setPointerCapture(e.pointerId);
+    downAt = performance.now();
+    holdActions[keyName] = true;
+    el.classList.add('holding');
+    dismissHint();
+  });
+  el.addEventListener('pointerup', stop);
+  el.addEventListener('pointercancel', stop);
+  el.addEventListener('lostpointercapture', stop);
+  // 支援鍵盤 Enter / Space 操作
+  el.addEventListener('click', (e) => {
+    if (e.detail === 0 && tapStepFn) tapStepFn();
+  });
+}
+
+bindHoldButton(btnStepIn, 'stepIn', () => {
+  goalPush += freeWalk ? 0.16 : 0.09;
+  limitCamera();
+});
+bindHoldButton(btnStepOut, 'stepOut', () => {
+  goalPush -= freeWalk ? 0.16 : 0.09;
+  limitCamera();
+});
+bindHoldButton(btnElevUp, 'elevUp', () => {
+  goalElevate += 0.06;
+  limitCamera();
+});
+bindHoldButton(btnElevDown, 'elevDown', () => {
+  goalElevate -= 0.06;
+  limitCamera();
+});
+
 // ========================
-// 電腦鍵盤操作（方向鍵環繞／仰俯、空白鍵漫遊、M 靜音、1–4 四時、K 鯤鵬、H 隱欄）
+// 電腦鍵盤操作
+// - W / S 或 ↑ / ↓：向前走進／向後走遠
+// - ← / →：水平環繞；A / D：畫卷模式環繞，自由入景模式左右橫移
+// - Q / E：畫卷模式微調仰俯，自由入景模式升降高度
+// - F：切換自由入景；Space：漫遊；M：靜音；1–4：四時；K：鯤鵬；H：隱欄；I：除錯
 // ========================
 const keys = new Set();
 
@@ -324,6 +439,8 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key === ' ') {
     setAutoRoam(!autoRoam);
+  } else if (lower === 'f') {
+    setFreeWalk(!freeWalk);
   } else if (lower === 'm') {
     const muted = audio.toggleMute();
     updateMuteUi(muted);
@@ -347,7 +464,10 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => keys.delete(e.key));
-window.addEventListener('blur', () => keys.clear());
+window.addEventListener('blur', () => {
+  keys.clear();
+  Object.keys(holdActions).forEach((k) => (holdActions[k] = false));
+});
 
 // ========================
 // HUD 按鈕與水墨方位卷軸事件
@@ -366,8 +486,8 @@ function toggleHudVisibility() {
 }
 
 btnHudToggle.addEventListener('click', toggleHudVisibility);
-
 btnRoam.addEventListener('click', () => setAutoRoam(!autoRoam));
+btnFreewalk.addEventListener('click', () => setFreeWalk(!freeWalk));
 
 btnSeason.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -398,27 +518,30 @@ btnMic.addEventListener('click', async () => {
 
 btnReset.addEventListener('click', () => {
   setAutoRoam(false, true);
+  if (freeWalk) setFreeWalk(false, true);
   const delta = shortestAngleDelta(goalYaw, INITIAL_YAW);
   goalYaw += delta;
   goalPitch = 0;
   goalPush = 0;
+  goalStrafe = 0;
+  goalElevate = 0;
   limitCamera();
   showToast('回歸煙波初景');
 });
 
-// 方位卷軸四景快速滑行
 landmarkBtns.forEach((btn) => {
   btn.addEventListener('click', () => {
     const targetYaw = Number(btn.dataset.yaw);
     setAutoRoam(false, true);
     const delta = shortestAngleDelta(goalYaw, targetYaw);
     goalYaw += delta;
+    // 切換遠處大景時將橫移溫柔歸中，避免跨段偏移過大
+    goalStrafe = 0;
     limitCamera();
     showToast(`移步換景・${btn.textContent}`);
   });
 });
 
-// 視窗尺寸與螢幕旋轉自適應
 window.addEventListener('resize', () => {
   engine.resize();
   atmosphere.resize();
@@ -436,27 +559,57 @@ function tick(now) {
   const dt = Math.min((now - lastTime) / 1000, 0.1);
   lastTime = now;
 
-  // 1. 鍵盤連續微調
   if (hasEntered) {
-    const yawDir =
-      (keys.has('ArrowRight') || keys.has('d') || keys.has('D') ? 1 : 0) -
-      (keys.has('ArrowLeft') || keys.has('a') || keys.has('A') ? 1 : 0);
-    const pitchDir =
-      (keys.has('ArrowDown') || keys.has('s') || keys.has('S') ? 1 : 0) -
-      (keys.has('ArrowUp') || keys.has('w') || keys.has('W') ? 1 : 0);
-    const pushDir =
-      (keys.has('=') || keys.has('+') || keys.has(']') ? 1 : 0) -
-      (keys.has('-') || keys.has('_') || keys.has('[') ? 1 : 0);
+    const boost = keys.has('Shift') ? 1.75 : 1.0;
 
-    if (yawDir !== 0) {
-      if (autoRoam) setAutoRoam(false, true);
-      goalYaw += yawDir * 24 * dt;
+    // 1. 前後走進／走遠（W·S、↑·↓、+·-、右側進退鈕）
+    const walkDir =
+      (keys.has('w') || keys.has('W') || keys.has('ArrowUp') || keys.has('=') || keys.has('+') || holdActions.stepIn ? 1 : 0) -
+      (keys.has('s') || keys.has('S') || keys.has('ArrowDown') || keys.has('-') || keys.has('_') || holdActions.stepOut ? 1 : 0);
+
+    if (walkDir !== 0) {
+      const speed = (freeWalk ? 0.58 : 0.34) * boost;
+      goalPush += walkDir * speed * dt;
       dismissHint();
     }
-    if (pitchDir !== 0) goalPitch += pitchDir * 3.2 * dt;
-    if (pushDir !== 0) goalPush += pushDir * 0.16 * dt;
 
-    // 2. 自動緩慢漫遊（約每分鐘轉半圈，如泛舟畫中）
+    // 2. 水平環繞或自由橫移
+    const arrowTurn = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+    const adDir =
+      (keys.has('d') || keys.has('D') ? 1 : 0) - (keys.has('a') || keys.has('A') ? 1 : 0);
+
+    if (freeWalk) {
+      if (arrowTurn !== 0) {
+        goalYaw += arrowTurn * 26 * boost * dt;
+        dismissHint();
+      }
+      if (adDir !== 0) {
+        goalStrafe += adDir * 0.42 * boost * dt;
+        dismissHint();
+      }
+    } else {
+      const yawDir = clamp(arrowTurn + adDir, -1, 1);
+      if (yawDir !== 0) {
+        if (autoRoam) setAutoRoam(false, true);
+        goalYaw += yawDir * 24 * boost * dt;
+        dismissHint();
+      }
+    }
+
+    // 3. 升降或微調仰俯（Q / E 與右側升降鈕）
+    const qeDir =
+      (keys.has('e') || keys.has('E') || holdActions.elevUp ? 1 : 0) -
+      (keys.has('q') || keys.has('Q') || holdActions.elevDown ? 1 : 0);
+    if (qeDir !== 0) {
+      if (freeWalk) {
+        goalElevate += qeDir * 0.34 * boost * dt;
+      } else {
+        goalPitch += qeDir * 3.5 * dt;
+      }
+      dismissHint();
+    }
+
+    // 4. 自動緩慢漫遊
     if (autoRoam && pointers.size === 0) {
       goalYaw += 5.4 * dt;
     }
@@ -464,7 +617,7 @@ function tick(now) {
     limitCamera();
   }
 
-  // 3. 音訊交叉淡接與麥克風收音分析
+  // 5. 音訊交叉淡接與麥克風收音分析
   const audioState = audio.update(dt, now);
   if (audioState.micActive) {
     const scale = 0.7 + audioState.intensity * 1.4;
@@ -475,24 +628,36 @@ function tick(now) {
     }
   }
 
-  // 4. 平滑鏡頭阻尼與極細微麥克風呼吸偏移（嚴格受限於安全範圍內）
+  // 6. 平滑鏡頭阻尼
   const ease = 1 - Math.exp(-dt * 6.5);
   yaw += (goalYaw - yaw) * ease;
   pitch += (goalPitch - pitch) * ease;
   push += (goalPush - push) * ease;
+  strafe += (goalStrafe - strafe) * ease;
+  elevate += (goalElevate - elevate) * ease;
 
+  const lim = getLimits();
   const micPitchBreath = audioState.micActive
     ? Math.sin(now * 0.004) * audioState.intensity * 0.35
     : 0;
   const micPushBreath = audioState.micActive ? audioState.intensity * 0.025 : 0;
 
-  const renderPitch = clamp(pitch + micPitchBreath, -PITCH_LIMIT, PITCH_LIMIT);
-  const renderPush = clamp(push + micPushBreath, 0, PUSH_MAX);
+  const renderPitch = clamp(pitch + micPitchBreath, -lim.pitch, lim.pitch);
+  const renderPush = clamp(push + micPushBreath, lim.pushMin, lim.pushMax);
 
-  // 5. 繪製雙層 3D 高斯潑濺
-  const picked = engine.render(yaw, renderPitch, renderPush);
+  // 畫卷模式結合溫柔光學變焦強化「走近／遠眺」體感；自由入景則以真實 3D 位移為主保持廣角沉浸
+  const zoomMul = freeWalk
+    ? 1 + clamp(renderPush, -0.18, 0.3) * 0.22
+    : 1 + clamp(renderPush, -0.14, 0.38) * 0.42;
 
-  // 6. 繪製水墨雲霧、水面漣漪、四時粒子與鯤鵬（入畫後全速運轉）
+  // 7. 繪製雙層 3D 高斯潑濺
+  const picked = engine.render(yaw, renderPitch, renderPush, {
+    strafe,
+    elevate,
+    zoomMul,
+  });
+
+  // 8. 繪製水墨雲霧、水面漣漪、四時粒子與鯤鵬（入畫後全速運轉）
   if (hasEntered) {
     atmosphere.updateAndDraw({
       dt,
@@ -504,7 +669,7 @@ function tick(now) {
     });
   }
 
-  // 7. 更新 360° 方位卷軸指示點與目前地標高亮
+  // 9. 更新 360° 方位卷軸與右側景深進退指示點
   if (sceneData && isFull360) {
     const compassDeg = normalizeCompassAngle(picked.yaw, sceneData);
     compassBead.style.left = `${(compassDeg / 360) * 100}%`;
@@ -521,28 +686,38 @@ function tick(now) {
     landmarkBtns.forEach((btn) => btn.classList.toggle('active', btn === nearestBtn));
   }
 
-  // 8. 選用除錯統計
+  const depthRatio = clamp((renderPush - lim.pushMin) / (lim.pushMax - lim.pushMin), 0, 1);
+  depthBead.style.top = `${((1 - depthRatio) * 100).toFixed(1)}%`;
+
+  // 10. 除錯統計
   fpsFrames++;
   if (now - fpsSince > 500) {
     currentFps = Math.round((fpsFrames * 1000) / (now - fpsSince));
     fpsFrames = 0;
     fpsSince = now;
     const info = engine.getActiveSegmentInfo();
-    window.inkStats = { fps: currentFps, ...info, bgmTime: audioState.bgmTime };
+    window.inkStats = {
+      fps: currentFps,
+      ...info,
+      push: Number(renderPush.toFixed(2)),
+      freeWalk,
+      bgmTime: audioState.bgmTime,
+    };
     if (debugBar.classList.contains('open')) {
-      debugBar.textContent = `yaw ${info.yaw.toFixed(1)}° | seg ${info.segmentIndex + 1}/${info.totalCount} (${info.readyCount} ready) | mist ${(info.mist * 100).toFixed(0)}% | ${currentFps} fps | bgm ${audioState.bgmTime.toFixed(1)}s`;
+      debugBar.textContent = `${freeWalk ? '自由入景' : '畫卷'} | yaw ${info.yaw.toFixed(1)}° | push ${renderPush.toFixed(2)} | seg ${info.segmentIndex + 1}/${info.totalCount} (${info.readyCount} ready) | mist ${(info.mist * 100).toFixed(0)}% | ${currentFps} fps`;
     }
   }
 
   requestAnimationFrame(tick);
 }
 
-// 供測試或快速跳轉景致使用
 window.jumpTo = (targetYaw, targetPitch = 0, targetPush = 0) => {
   setAutoRoam(false, true);
   yaw = goalYaw = targetYaw;
   pitch = goalPitch = targetPitch;
   push = goalPush = targetPush;
+  goalStrafe = strafe = 0;
+  goalElevate = elevate = 0;
   limitCamera();
 };
 
