@@ -665,6 +665,7 @@ function tick(now) {
     atmosphere.updateAndDraw({
       dt,
       yaw: picked.yaw,
+      push: renderPush,
       seamMist: picked.mist,
       pendingSegment: picked.pendingSegment,
       sound: audioState,

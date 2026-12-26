@@ -162,6 +162,21 @@ export class InkAtmosphere {
     this.birds = [];
     this._spawnDistantFlock(0.35, 0.22, 4, 1);
 
+    // 畫中行舟：會自主搖櫓前行的水墨烏篷扁舟（含倒影、V字尾跡水波、槳落墨漪與點水引舟）
+    this.boat = {
+      x: 0.34, // 畫面水平歸一化座標（隨 360° yaw 產生江面視差，自然環湖巡游）
+      y: 0.725, // 湖面中近景高度
+      dir: 1, // 1 向右划行，-1 向左划行
+      facing: 1, // 平滑轉向插值（-1..1）
+      speed: 0.017,
+      oarPhase: 0,
+      prevOarDip: false,
+      targetX: null,
+      targetY: null,
+      wake: [],
+      wakeTimer: 0,
+    };
+
     // 鯤鵬狀態機：'kun' (潛游) -> 'transform' (破水化鵬) -> 'peng' (扶搖凌雲) -> 'rest'
     this.myth = {
       phase: 'kun',
@@ -298,6 +313,14 @@ export class InkAtmosphere {
   handleTap(x, y) {
     if (y > this.h * 0.48) {
       this.addWaterRipple(x, y, 1.0);
+      // 點水引舟：烏篷船緩緩轉向並划往使用者輕點的水面位置
+      const nx = clamp(x / Math.max(1, this.w), 0.1, 0.9);
+      const ny = clamp(y / Math.max(1, this.h), 0.62, 0.84);
+      this.boat.targetX = nx;
+      this.boat.targetY = ny;
+      if (Math.abs(nx - this.boat.x) > 0.02) {
+        this.boat.dir = nx > this.boat.x ? 1 : -1;
+      }
     } else {
       this.inkBlooms.push({
         x,
@@ -416,11 +439,12 @@ export class InkAtmosphere {
   }
 
   /**
-   * 每幀更新並繪製所有水墨大氣、3D 鎖定流動瀑布、聲動水波紋路與聲捲煙霧動態元素。
+   * 每幀更新並繪製所有水墨大氣、3D 鎖定流動瀑布、行舟、聲動水波紋路與聲捲煙霧動態元素。
    */
   updateAndDraw({
     dt,
     yaw,
+    push = 0,
     seamMist = 0,
     pendingSegment = false,
     sound = null,
@@ -504,23 +528,291 @@ export class InkAtmosphere {
     // 4. 聲動水波紋路（依即時頻譜於湖面織出層層水墨波紋與銀宣波光）
     this._drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd);
 
-    // 5. 流動山嵐雲霧＋聲湧柔煙＋接縫霧幕（隨低中高頻翻湧聚散）
+    // 5. 畫中行舟：自主搖櫓前行的水墨烏篷船（含船尾水痕、倒影與點水引舟）
+    this._updateAndDrawBoat(ctx, w, h, dt, yawDelta, push, snd);
+
+    // 6. 流動山嵐雲霧＋聲湧柔煙＋接縫霧幕（隨低中高頻翻湧聚散）
     this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, snd);
 
-    // 6. 水面同心墨漪與天際墨暈
+    // 7. 水面同心墨漪與天際墨暈
     this._drawRipplesAndBlooms(ctx, dt, yawDelta);
 
-    // 7. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
+    // 8. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
     if (this.creaturesEnabled && (this.myth.phase === 'transform' || this.myth.phase === 'peng')) {
       this._drawPengAndSplashes(ctx, w, h, dt);
     }
 
-    // 8. 四時微粒子（煙雨／春花／秋楓／冬雪）
+    // 9. 四時微粒子（煙雨／春花／秋楓／冬雪）
     this._drawSeasonParticles(ctx, w, h, dt, yawDelta, snd.level);
 
-    // 9. 極淡宣紙四周暈邊（增添畫卷沉浸感）
+    // 10. 極淡宣紙四周暈邊（增添畫卷沉浸感）
     this._drawScrollVignette(ctx, w, h);
+  }
+
+  /**
+   * 畫中行舟：烏篷扁舟＋戴斗笠搖櫓舟人＋聲紋晃動倒影＋V 字船行水波紋＋船頭微光漁火。
+   */
+  _updateAndDrawBoat(ctx, w, h, dt, yawDelta, push, snd) {
+    const b = this.boat;
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+
+    // 1. 搖櫓節奏（每 ~2.6 秒一槳，入水瞬間帶來細微滑行加速並激起槳尖墨漪）
+    const guiding = b.targetX !== null;
+    const strokeRate = guiding ? 3.2 : 2.35 + snd.level * 0.45;
+    b.oarPhase += dt * strokeRate;
+    const oarSin = Math.sin(b.oarPhase);
+    const strokePulse = 0.68 + Math.max(0, oarSin) * 0.65;
+
+    // 2. 更新小船位置（結合江面 360° 視差與自主／點水引導划行）
+    b.x -= yawDelta * 0.0046;
+
+    if (guiding) {
+      b.targetX -= yawDelta * 0.0046;
+      const dx = b.targetX - b.x;
+      const dy = b.targetY - b.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 0.018) {
+        b.targetX = null;
+        b.targetY = null;
+      } else {
+        const moveSpd = 0.044 * strokePulse;
+        b.x += (dx / dist) * Math.min(dist, moveSpd * dt);
+        b.y += (dy / dist) * Math.min(dist, moveSpd * 0.55 * dt);
+        if (Math.abs(dx) > 0.008) b.dir = dx > 0 ? 1 : -1;
+      }
+    } else {
+      const cruise = b.speed * strokePulse;
+      b.x += b.dir * cruise * dt;
+      // 緩緩於江面中近景弧線巡游
+      const targetCruiseY = 0.725 + Math.sin(this.time * 0.22) * 0.032;
+      b.y += (targetCruiseY - b.y) * (1 - Math.exp(-dt * 0.8));
+
+      // 劃出左右視界外圍一小段後優雅折返，隨時可在 360° 湖面相逢
+      if (b.x > 1.16) {
+        b.x = 1.15;
+        b.dir = -1;
+      } else if (b.x < -0.16) {
+        b.x = -0.15;
+        b.dir = 1;
+      }
+    }
+
+    // 3. 平滑調轉船頭方向（避免生硬瞬間翻面）
+    b.facing += (b.dir - b.facing) * (1 - Math.exp(-dt * 4.5));
+    const faceScale = Math.abs(b.facing) < 0.12 ? (b.facing >= 0 ? 0.12 : -0.12) : b.facing;
+
+    // 4. 透視尺度（近岸較大、遠岸較小，並隨「走進／入景」push 平滑放大）
+    const depthFactor = clamp((b.y - 0.56) / 0.34, 0.32, 1.25);
+    const pushScale = clamp(1 + push * 0.48, 0.78, 1.55);
+    const baseUnit = Math.min(w, h) * 0.072 * (0.62 + depthFactor * 0.55) * pushScale;
+
+    const px = b.x * w;
+    const bobY =
+      Math.sin(this.time * 2.1 + b.x * 5) * (1.8 + snd.bass * 3.8) +
+      Math.cos(b.oarPhase) * 0.9;
+    const py = b.y * h + bobY;
+    const rockTilt =
+      Math.sin(this.time * 1.65) * (0.018 + snd.bass * 0.028) +
+      oarSin * 0.014 * b.dir;
+
+    // 5. 船槳入水瞬間在船尾槳尖處盪開同心水墨漣漪
+    const oarInWater = oarSin > 0.55;
+    if (oarInWater && !b.prevOarDip && b.x > 0.04 && b.x < 0.96) {
+      const oarTipX = px - faceScale * baseUnit * 0.92;
+      const oarTipY = py + baseUnit * 0.18;
+      this.addWaterRipple(oarTipX, oarTipY, 0.48 * depthFactor);
+    }
+    b.prevOarDip = oarInWater;
+
+    // 6. 記錄並繪製船行 V 字水波尾跡
+    b.wakeTimer += dt;
+    if (b.wakeTimer > 0.085) {
+      b.wakeTimer = 0;
+      b.wake.push({
+        x: px - faceScale * baseUnit * 0.58,
+        y: py + baseUnit * 0.09,
+        age: 0,
+        maxAge: 2.8,
+        span: baseUnit * 0.18,
+      });
+      if (b.wake.length > 30) b.wake.shift();
+    }
+
+    for (let i = b.wake.length - 1; i >= 0; i--) {
+      const wk = b.wake[i];
+      wk.age += dt;
+      wk.x -= yawDelta * 3.8;
+      if (wk.age >= wk.maxAge) b.wake.splice(i, 1);
+    }
+
+    const boatAlpha = clamp(1 - this.smoothedSeamMist * 0.55, 0.25, 0.95);
+
+    ctx.save();
+    ctx.globalAlpha = boatAlpha;
+
+    // 繪製漸擴的 V 字雙線尾波
+    if (b.wake.length > 2) {
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        for (let i = 0; i < b.wake.length; i++) {
+          const wk = b.wake[i];
+          const p = wk.age / wk.maxAge;
+          const spread = wk.span * (0.35 + p * 2.4);
+          const wx = wk.x;
+          const wy = wk.y + side * spread * 0.36;
+          if (i === 0) ctx.moveTo(wx, wy);
+          else ctx.lineTo(wx, wy);
+        }
+        ctx.strokeStyle = `rgba(${ir},${ig},${ib},0.16)`;
+        ctx.lineWidth = Math.max(0.8, baseUnit * 0.022);
+        ctx.stroke();
+
+        ctx.beginPath();
+        for (let i = 0; i < b.wake.length; i++) {
+          const wk = b.wake[i];
+          const p = wk.age / wk.maxAge;
+          const spread = wk.span * (0.35 + p * 2.4);
+          const wx = wk.x;
+          const wy = wk.y + side * spread * 0.36 + 1.4;
+          if (i === 0) ctx.moveTo(wx, wy);
+          else ctx.lineTo(wx, wy);
+        }
+        ctx.strokeStyle = `rgba(${Math.min(255, mr + 16)},${Math.min(255, mg + 16)},${Math.min(255, mb + 16)},0.28)`;
+        ctx.lineWidth = Math.max(0.7, baseUnit * 0.016);
+        ctx.stroke();
+      }
+    }
+
+    // 內部繪製船體與舟人的共用函數（供正像與水中倒影使用）
+    const drawSkiffSilhouette = (isReflection) => {
+      const s = baseUnit;
+      const alphaMul = isReflection ? 0.26 : 1.0;
+      const bodyInk = `rgba(${ir},${ig},${ib},${(0.84 * alphaMul).toFixed(3)})`;
+      const canopyInk = `rgba(${ir + 14},${ig + 16},${ib + 18},${(0.74 * alphaMul).toFixed(3)})`;
+      const canopyShade = `rgba(${ir},${ig},${ib},${(0.9 * alphaMul).toFixed(3)})`;
+
+      // A. 拱形竹編烏篷（位於船身中前段）
+      ctx.fillStyle = canopyInk;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.16, -s * 0.04);
+      ctx.quadraticCurveTo(s * 0.12, -s * 0.38, s * 0.44, -s * 0.05);
+      ctx.lineTo(s * 0.36, s * 0.04);
+      ctx.lineTo(-s * 0.14, s * 0.04);
+      ctx.closePath();
+      ctx.fill();
+
+      // 烏篷竹骨橫紋與微光脊線
+      if (!isReflection) {
+        ctx.strokeStyle = `rgba(${mr},${mg},${mb},0.22)`;
+        ctx.lineWidth = Math.max(0.8, s * 0.015);
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.1, -s * 0.08);
+        ctx.quadraticCurveTo(s * 0.13, -s * 0.32, s * 0.38, -s * 0.08);
+        ctx.stroke();
+
+        ctx.strokeStyle = canopyShade;
+        ctx.lineWidth = Math.max(0.9, s * 0.018);
+        for (const rx of [-0.02, 0.12, 0.26]) {
+          ctx.beginPath();
+          ctx.moveTo(s * rx, -s * 0.22);
+          ctx.lineTo(s * (rx + 0.03), s * 0.02);
+          ctx.stroke();
+        }
+      }
+
+      // B. 船尾戴斗笠搖櫓舟人（隨 oarPhase 前後輕柔擺身）
+      const lean = Math.sin(b.oarPhase) * s * 0.055;
+      const manX = -s * 0.36;
+      const manBaseY = -s * 0.02;
+
+      // 蓑衣身軀
+      ctx.fillStyle = bodyInk;
+      ctx.beginPath();
+      ctx.moveTo(manX - s * 0.07, manBaseY);
+      ctx.quadraticCurveTo(manX - s * 0.05 + lean * 0.5, manBaseY - s * 0.18, manX + lean, manBaseY - s * 0.26);
+      ctx.quadraticCurveTo(manX + s * 0.09 + lean * 0.6, manBaseY - s * 0.16, manX + s * 0.07, manBaseY);
+      ctx.closePath();
+      ctx.fill();
+
+      // 竹斗笠
+      ctx.beginPath();
+      ctx.moveTo(manX - s * 0.11 + lean, manBaseY - s * 0.26);
+      ctx.quadraticCurveTo(manX + lean, manBaseY - s * 0.36, manX + s * 0.12 + lean, manBaseY - s * 0.26);
+      ctx.quadraticCurveTo(manX + lean, manBaseY - s * 0.23, manX - s * 0.11 + lean, manBaseY - s * 0.26);
+      ctx.fill();
+
+      // 長木櫓（隨搖櫓節奏前後划動入水）
+      const oarSwing = Math.cos(b.oarPhase) * s * 0.14;
+      const oarDepth = Math.sin(b.oarPhase) * s * 0.06;
+      ctx.strokeStyle = bodyInk;
+      ctx.lineWidth = Math.max(1.2, s * 0.024);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(manX + s * 0.06 + lean, manBaseY - s * 0.18);
+      ctx.lineTo(-s * 0.88 + oarSwing, s * 0.14 + oarDepth);
+      ctx.stroke();
+
+      // C. 修長微翹江南木舟船身
+      ctx.fillStyle = canopyShade;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.68, -s * 0.04); // 船尾翹梢
+      ctx.quadraticCurveTo(-s * 0.28, s * 0.03, s * 0.74, -s * 0.07); // 船舷上緣（船頭微昂）
+      ctx.quadraticCurveTo(s * 0.54, s * 0.14, s * 0.18, s * 0.12); // 船底弧線
+      ctx.lineTo(-s * 0.42, s * 0.11);
+      ctx.quadraticCurveTo(-s * 0.6, s * 0.08, -s * 0.68, -s * 0.04);
+      ctx.closePath();
+      ctx.fill();
+
+      // D. 船頭一點溫暖漁火（極含蓄的宣紙暖琥珀微光，隨配樂呼吸）
+      const lanternX = s * 0.49;
+      const lanternY = -s * 0.09;
+      const glowR = s * (0.16 + snd.level * 0.08);
+      const glowAlpha = (isReflection ? 0.16 : 0.34) * (0.82 + Math.sin(this.time * 4.2) * 0.18);
+      const lg = ctx.createRadialGradient(lanternX, lanternY, 0.5, lanternX, lanternY, glowR);
+      lg.addColorStop(0, `rgba(242,196,126,${glowAlpha.toFixed(3)})`);
+      lg.addColorStop(0.45, `rgba(214,142,78,${(glowAlpha * 0.42).toFixed(3)})`);
+      lg.addColorStop(1, 'rgba(214,142,78,0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(lanternX, lanternY, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (!isReflection) {
+        ctx.fillStyle = 'rgba(248,220,168,0.85)';
+        ctx.beginPath();
+        ctx.arc(lanternX, lanternY, Math.max(1.3, s * 0.022), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    // 7. 繪製水中晃動倒影（垂直翻轉＋水平微剪力波動）
+    ctx.save();
+    ctx.translate(px, py + baseUnit * 0.19);
+    const reflShear = Math.sin(this.waterPhase * 0.9 + b.x * 6) * (0.06 + snd.level * 0.09);
+    ctx.transform(faceScale, 0, reflShear, -0.68, 0, 0);
+    ctx.rotate(-rockTilt * 0.6);
+    drawSkiffSilhouette(true);
+    ctx.restore();
+
+    // 8. 繪製真實水墨烏篷舟
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(faceScale, 1);
+    ctx.rotate(rockTilt * b.dir);
+    drawSkiffSilhouette(false);
+    ctx.restore();
+
+    // 9. 吃水線處一道柔和亮宣水際反光，將船身自然嵌進湖面
+    ctx.strokeStyle = `rgba(${Math.min(255, mr + 16)},${Math.min(255, mg + 16)},${Math.min(255, mb + 16)},0.42)`;
+    ctx.lineWidth = Math.max(1.0, baseUnit * 0.018);
+    ctx.beginPath();
+    ctx.moveTo(px - baseUnit * 0.52, py + baseUnit * 0.11);
+    ctx.quadraticCurveTo(px, py + baseUnit * 0.145, px + baseUnit * 0.56, py + baseUnit * 0.1);
+    ctx.stroke();
+
+    ctx.restore();
   }
 
   _projectToScreen(worldVec, camera, w, h) {
