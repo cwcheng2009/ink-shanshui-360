@@ -1,0 +1,789 @@
+/* 煙雨水鄉・宣紙水墨沉浸式介面樣式（純 Vanilla CSS） */
+:root {
+  --paper-bg: #e9eaea;
+  --paper-warm: #efeee8;
+  --paper-glass: rgba(245, 243, 237, 0.72);
+  --paper-glass-strong: rgba(245, 243, 237, 0.88);
+  --ink-deep: #222524;
+  --ink-mid: #4c5250;
+  --ink-soft: #757b78;
+  --ink-line: rgba(34, 37, 36, 0.14);
+  --seal-red: #a83328;
+  --seal-red-soft: rgba(168, 51, 40, 0.14);
+  --shadow-soft: 0 10px 34px rgba(24, 28, 27, 0.08);
+  --font-serif: 'Noto Serif TC', 'Songti TC', 'PingFang TC', 'PMingLiU', serif;
+  --font-calli: 'Ma Shan Zheng', 'Noto Serif TC', 'KaiTi', 'DFKai-SB', serif;
+  --ease-ink: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: var(--paper-bg);
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 3D 高斯潑濺雙層畫布容器 */
+#stage-wrap {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--paper-bg);
+  transition: filter 1.6s var(--ease-ink);
+  will-change: filter;
+}
+
+.splat-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+/* 水墨大氣與互動覆蓋層 */
+#atmosphere {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* 細緻宣紙纖維微紋理 */
+.paper-grain {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  opacity: 0.04;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E");
+}
+
+/* 全畫面手勢承接層 */
+#gesture-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  touch-action: none;
+  cursor: grab;
+}
+
+#gesture-layer.dragging {
+  cursor: grabbing;
+}
+
+/* ========================
+   宣紙印章開場遮罩「入畫」
+   ======================== */
+#splash {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: env(safe-area-inset-top, 20px) 24px env(safe-area-inset-bottom, 24px);
+  background: radial-gradient(circle at 50% 42%, rgba(244, 243, 238, 0.84) 0%, rgba(233, 234, 232, 0.94) 68%, rgba(226, 228, 226, 0.97) 100%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 1.15s var(--ease-ink), transform 1.25s var(--ease-ink), visibility 1.2s;
+}
+
+#splash.entered {
+  opacity: 0;
+  transform: scale(1.045);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.splash-scroll {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  max-width: 420px;
+  width: 100%;
+}
+
+.splash-header {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 20px;
+}
+
+.splash-title {
+  margin: 0;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--font-calli);
+  font-size: clamp(2.8rem, 7vw, 4.1rem);
+  font-weight: 400;
+  letter-spacing: 0.28em;
+  line-height: 1.1;
+  color: var(--ink-deep);
+  text-shadow: 0 2px 14px rgba(34, 37, 36, 0.08);
+}
+
+.splash-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding-top: 8px;
+}
+
+.splash-subtitle {
+  margin: 0;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-size: 0.92rem;
+  letter-spacing: 0.34em;
+  color: var(--ink-mid);
+  line-height: 1.7;
+}
+
+/* 傳統朱紅陰陽印章 */
+.vermilion-seal {
+  width: 34px;
+  height: 34px;
+  border: 1.8px solid var(--seal-red);
+  border-radius: 3px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  justify-items: center;
+  padding: 2px;
+  color: var(--seal-red);
+  font-family: var(--font-serif);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  background: rgba(168, 51, 40, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(168, 51, 40, 0.2);
+  transform: rotate(-2deg);
+}
+
+.splash-loader {
+  width: min(240px, 72vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ink-progress-track {
+  width: 100%;
+  height: 2px;
+  background: rgba(34, 37, 36, 0.12);
+  border-radius: 2px;
+  overflow: hidden;
+  position: relative;
+}
+
+.ink-progress-fill {
+  width: 6%;
+  height: 100%;
+  background: linear-gradient(90deg, rgba(34, 37, 36, 0.45), var(--ink-deep));
+  border-radius: 2px;
+  transition: width 0.25s ease-out;
+}
+
+.splash-status {
+  font-size: 0.82rem;
+  letter-spacing: 0.16em;
+  color: var(--ink-soft);
+  min-height: 1.3em;
+}
+
+.enter-btn {
+  appearance: none;
+  border: 1px solid rgba(34, 37, 36, 0.28);
+  background: rgba(248, 247, 243, 0.72);
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  letter-spacing: 0.34em;
+  padding: 13px 34px 13px 38px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: var(--shadow-soft);
+  transition: background 0.35s var(--ease-ink), border-color 0.35s var(--ease-ink),
+    transform 0.35s var(--ease-ink), opacity 0.4s;
+}
+
+.enter-btn:disabled {
+  opacity: 0.48;
+  cursor: wait;
+}
+
+.enter-btn:not(:disabled):hover {
+  background: rgba(34, 37, 36, 0.9);
+  color: #f6f5f0;
+  border-color: var(--ink-deep);
+  transform: translateY(-2px);
+}
+
+.enter-btn:not(:disabled):active {
+  transform: translateY(0);
+}
+
+.enter-seal-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--seal-red);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.splash-tips {
+  margin: 4px 0 0;
+  font-size: 0.76rem;
+  letter-spacing: 0.12em;
+  color: var(--ink-soft);
+  text-align: center;
+  line-height: 1.8;
+}
+
+/* ========================
+   沉浸 HUD 與極簡控制列
+   ======================== */
+#hud {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.9s var(--ease-ink);
+}
+
+#hud.visible {
+  opacity: 1;
+}
+
+/* 右上角常駐極簡鈕（含必備靜音鈕與隱欄鈕，即便隱藏 HUD 仍保持可見） */
+.corner-actions {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top, 16px));
+  right: max(16px, env(safe-area-inset-right, 16px));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.icon-pill {
+  appearance: none;
+  border: 1px solid var(--ink-line);
+  background: var(--paper-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  font-size: 0.8rem;
+  letter-spacing: 0.12em;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 18px rgba(24, 28, 27, 0.06);
+  transition: background 0.25s, color 0.25s, border-color 0.25s, transform 0.2s;
+}
+
+.icon-pill:hover {
+  background: var(--paper-glass-strong);
+  border-color: rgba(34, 37, 36, 0.28);
+}
+
+.icon-pill:active {
+  transform: scale(0.96);
+}
+
+.icon-pill.muted {
+  color: var(--ink-soft);
+}
+
+.icon-pill svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 左上角典雅作品題簽與背景載入提示 */
+.top-brand {
+  position: fixed;
+  top: max(18px, env(safe-area-inset-top, 18px));
+  left: max(18px, env(safe-area-inset-left, 18px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+  transition: opacity 0.5s var(--ease-ink), transform 0.5s var(--ease-ink);
+}
+
+.brand-mark {
+  font-family: var(--font-calli);
+  font-size: 1.32rem;
+  letter-spacing: 0.16em;
+  color: var(--ink-deep);
+  text-shadow: 0 1px 10px rgba(244, 243, 238, 0.9);
+}
+
+.brand-season {
+  font-size: 0.74rem;
+  letter-spacing: 0.16em;
+  color: var(--ink-mid);
+  padding: 3px 9px;
+  border-left: 1px solid var(--ink-line);
+}
+
+.bg-loader-badge {
+  position: fixed;
+  top: max(56px, calc(env(safe-area-inset-top, 16px) + 40px));
+  left: max(18px, env(safe-area-inset-left, 18px));
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  color: var(--ink-mid);
+  background: var(--paper-glass);
+  border: 1px solid var(--ink-line);
+  border-radius: 999px;
+  padding: 4px 11px;
+  backdrop-filter: blur(10px);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: opacity 0.6s ease, transform 0.6s ease;
+}
+
+.bg-loader-badge.done {
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+}
+
+.loader-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink-mid);
+  animation: inkPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes inkPulse {
+  0%, 100% { opacity: 0.25; transform: scale(0.85); }
+  50% { opacity: 0.9; transform: scale(1.15); }
+}
+
+/* 頂部中央：水墨方位卷軸（360° 景致快速定位） */
+.compass-scroll {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top, 16px));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(370px, calc(100vw - 260px));
+  min-width: 220px;
+  padding: 8px 16px 7px;
+  border-radius: 999px;
+  background: var(--paper-glass);
+  border: 1px solid var(--ink-line);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 6px 22px rgba(24, 28, 27, 0.05);
+  pointer-events: auto;
+  transition: opacity 0.5s var(--ease-ink), transform 0.5s var(--ease-ink);
+}
+
+.compass-landmarks {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.landmark-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 1px 4px;
+  font-family: var(--font-serif);
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: color 0.25s;
+  white-space: nowrap;
+}
+
+.landmark-btn:hover,
+.landmark-btn.active {
+  color: var(--ink-deep);
+}
+
+.landmark-btn.active {
+  font-weight: 500;
+}
+
+.compass-track {
+  position: relative;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(34, 37, 36, 0.12);
+}
+
+.compass-bead {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--seal-red);
+  border: 1.5px solid #f7f6f1;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 5px rgba(168, 51, 40, 0.4);
+  transition: left 0.08s linear;
+}
+
+/* 底部中央：極簡懸浮宣紙控制列 */
+.dock-wrap {
+  position: fixed;
+  bottom: max(20px, env(safe-area-inset-bottom, 20px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  transition: opacity 0.5s var(--ease-ink), transform 0.5s var(--ease-ink);
+}
+
+/* 四時選擇浮窗 */
+.season-popover {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--paper-glass-strong);
+  border: 1px solid var(--ink-line);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-soft);
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateY(8px) scale(0.96);
+  visibility: hidden;
+  transition: opacity 0.28s var(--ease-ink), transform 0.28s var(--ease-ink), visibility 0.28s;
+}
+
+.season-popover.open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  visibility: visible;
+}
+
+.season-opt {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-mid);
+  font-family: var(--font-serif);
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  padding: 6px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.22s, color 0.22s, border-color 0.22s;
+}
+
+.season-opt:hover {
+  color: var(--ink-deep);
+  background: rgba(34, 37, 36, 0.05);
+}
+
+.season-opt.active {
+  background: var(--ink-deep);
+  color: #f6f5f0;
+}
+
+/* 主控制列 */
+.dock {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--paper-glass);
+  border: 1px solid var(--ink-line);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-soft);
+  pointer-events: auto;
+}
+
+.dock-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-deep);
+  font-family: var(--font-serif);
+  font-size: 0.82rem;
+  letter-spacing: 0.14em;
+  padding: 8px 14px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+  transition: background 0.25s, color 0.25s, border-color 0.25s, transform 0.18s;
+}
+
+.dock-btn:hover {
+  background: rgba(34, 37, 36, 0.06);
+}
+
+.dock-btn:active {
+  transform: scale(0.96);
+}
+
+.dock-btn.active {
+  background: rgba(34, 37, 36, 0.88);
+  color: #f7f6f1;
+}
+
+.dock-btn.mic-live {
+  background: rgba(168, 51, 40, 0.12);
+  border-color: rgba(168, 51, 40, 0.35);
+  color: var(--seal-red);
+}
+
+.dock-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.dock-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--ink-line);
+  margin: 0 2px;
+}
+
+/* 麥克風即時收音波點 */
+.mic-meter {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--seal-red);
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.2s, transform 0.08s linear;
+}
+
+.dock-btn.mic-live .mic-meter {
+  opacity: 1;
+}
+
+/* 詩意浮動訊息提示 */
+#toast {
+  position: fixed;
+  bottom: max(92px, calc(env(safe-area-inset-bottom, 20px) + 72px));
+  left: 50%;
+  transform: translate(-50%, 8px);
+  z-index: 35;
+  padding: 7px 18px;
+  border-radius: 999px;
+  background: rgba(34, 37, 36, 0.82);
+  color: #f5f4ef;
+  font-size: 0.8rem;
+  letter-spacing: 0.18em;
+  white-space: nowrap;
+  max-width: 90vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+  backdrop-filter: blur(10px);
+  transition: opacity 0.45s var(--ease-ink), transform 0.45s var(--ease-ink);
+}
+
+#toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* 初次進入提示語（拖曳後自動隱沒） */
+.gesture-hint {
+  position: fixed;
+  bottom: max(84px, calc(env(safe-area-inset-bottom, 20px) + 64px));
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.74rem;
+  letter-spacing: 0.16em;
+  color: var(--ink-mid);
+  text-shadow: 0 1px 8px rgba(244, 243, 238, 0.95);
+  pointer-events: none;
+  opacity: 0.85;
+  transition: opacity 0.8s ease;
+  white-space: nowrap;
+}
+
+.gesture-hint.hidden {
+  opacity: 0;
+}
+
+/* 隱藏介面模式（保留右上角靜音與顯欄鈕） */
+body.hud-hidden .top-brand,
+body.hud-hidden .compass-scroll,
+body.hud-hidden .dock-wrap,
+body.hud-hidden .gesture-hint,
+body.hud-hidden .bg-loader-badge {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transform: translateY(10px);
+}
+
+body.hud-hidden .compass-scroll {
+  transform: translate(-50%, -10px);
+}
+
+body.hud-hidden .dock-wrap {
+  transform: translate(-50%, 14px);
+}
+
+/* 可選除錯資訊列（?debug=1 或按 I 鍵開關） */
+#debug-bar {
+  position: fixed;
+  bottom: 14px;
+  left: 14px;
+  z-index: 40;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--ink-line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink-deep);
+  pointer-events: none;
+  display: none;
+}
+
+#debug-bar.open {
+  display: block;
+}
+
+button:focus {
+  outline: none;
+}
+
+button:focus-visible {
+  outline: 1.5px solid rgba(168, 51, 40, 0.55);
+  outline-offset: 2px;
+}
+
+/* 響應式微調（手機直屏優先） */
+@media (max-width: 720px) {
+  #debug-bar {
+    bottom: max(82px, calc(env(safe-area-inset-bottom, 16px) + 66px));
+    left: 12px;
+    right: 12px;
+    font-size: 11px;
+  }
+
+  .top-brand {
+    display: none;
+  }
+
+  .compass-scroll {
+    top: max(14px, env(safe-area-inset-top, 14px));
+    left: max(14px, env(safe-area-inset-left, 14px));
+    transform: none;
+    width: calc(100vw - 138px);
+    min-width: 0;
+    padding: 7px 12px 6px;
+  }
+
+  body.hud-hidden .compass-scroll {
+    transform: translateY(-10px);
+  }
+
+  .landmark-btn {
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+  }
+
+  .icon-pill span {
+    display: none;
+  }
+
+  .icon-pill {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .dock {
+    gap: 2px;
+    padding: 5px 6px;
+    max-width: calc(100vw - 20px);
+  }
+
+  .dock-btn {
+    padding: 8px 10px;
+    font-size: 0.76rem;
+    letter-spacing: 0.08em;
+    gap: 4px;
+  }
+
+  .bg-loader-badge {
+    top: max(62px, calc(env(safe-area-inset-top, 14px) + 48px));
+    left: 14px;
+  }
+
+  .gesture-hint {
+    font-size: 0.7rem;
+  }
+}

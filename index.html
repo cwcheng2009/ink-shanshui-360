@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="煙雨水鄉：三百六十度高斯潑濺水墨山水沉浸式網頁遊歷（本機實驗版）">
+  <title>煙雨水鄉｜360° 水墨遊歷</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='8' fill='%23efeee8' stroke='%23a83328' stroke-width='4'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='32' font-family='serif' fill='%23a83328'%3E墨%3C/text%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Ma+Shan+Zheng&family=Noto+Serif+TC:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.1.0/dist/spark.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <!-- 3D 高斯潑濺雙層渲染容器 -->
+  <main id="stage-wrap" aria-label="360 度水墨山水場景"></main>
+
+  <!-- 流動水墨雲霧、水面漣漪、四時粒子與鯤鵬意象層 -->
+  <canvas id="atmosphere" aria-hidden="true"></canvas>
+  <div class="paper-grain" aria-hidden="true"></div>
+
+  <!-- 滑鼠與觸控互動承接層 -->
+  <div id="gesture-layer" role="application" aria-label="拖曳環繞山水，滾輪或雙指推近，點擊水面起漣漪"></div>
+
+  <!-- 宣紙印章開場「入畫」 -->
+  <section id="splash" aria-label="入畫開場">
+    <div class="splash-scroll">
+      <div class="splash-header">
+        <h1 class="splash-title">煙雨水鄉</h1>
+        <div class="splash-meta">
+          <p class="splash-subtitle">三百六十度水墨遊歷</p>
+          <div class="vermilion-seal" aria-hidden="true">
+            <span>墨</span><span>境</span><span>遊</span><span>心</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="splash-loader">
+        <div class="ink-progress-track">
+          <div id="splash-progress-fill" class="ink-progress-fill"></div>
+        </div>
+        <div id="splash-status" class="splash-status">研墨鋪紙中…</div>
+      </div>
+
+      <button id="enter-btn" class="enter-btn" type="button" disabled>
+        <span class="enter-seal-dot" aria-hidden="true"></span>
+        <span>點按入畫</span>
+      </button>
+
+      <p class="splash-tips">
+        拖曳環繞山水・滾輪或雙指推近<br>
+        輕點水面起墨漪・空白鍵漫遊・方向鍵遊歷
+      </p>
+    </div>
+  </section>
+
+  <!-- 右上角常駐按鈕：靜音與隱欄（即使隱藏介面仍隨時可靜音） -->
+  <div class="corner-actions">
+    <button id="btn-mute" class="icon-pill" type="button" title="背景配樂靜音（快捷鍵 M）" aria-label="切換配樂靜音">
+      <svg id="icon-sound-on" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+        <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+        <path d="M18.8 5.8a9 9 0 0 1 0 12.4"></path>
+      </svg>
+      <svg id="icon-sound-off" viewBox="0 0 24 24" aria-hidden="true" style="display:none">
+        <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
+        <line x1="22" y1="9" x2="16" y2="15"></line>
+        <line x1="16" y1="9" x2="22" y2="15"></line>
+      </svg>
+      <span id="mute-label">樂音</span>
+    </button>
+
+    <button id="btn-hud-toggle" class="icon-pill" type="button" title="隱藏或顯示介面（快捷鍵 H）" aria-label="隱藏或顯示介面">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"></path>
+        <circle cx="12" cy="12" r="2.5"></circle>
+      </svg>
+      <span id="hud-toggle-label">隱欄</span>
+    </button>
+  </div>
+
+  <!-- 沉浸介面 HUD -->
+  <div id="hud">
+    <header class="top-brand">
+      <span class="brand-mark">煙雨水鄉</span>
+      <span id="brand-season" class="brand-season">煙雨</span>
+    </header>
+
+    <div id="bg-loader-badge" class="bg-loader-badge" aria-live="polite">
+      <span class="loader-dot" aria-hidden="true"></span>
+      <span id="bg-loader-text">遠景補筆中…</span>
+    </div>
+
+    <!-- 360° 水墨方位卷軸 -->
+    <nav class="compass-scroll" aria-label="360 度景致導覽">
+      <div class="compass-landmarks" id="compass-landmarks">
+        <button class="landmark-btn active" type="button" data-yaw="-250">煙波渡口</button>
+        <button class="landmark-btn" type="button" data-yaw="-117">幽谷嵐影</button>
+        <button class="landmark-btn" type="button" data-yaw="-25">遠岫雲開</button>
+        <button class="landmark-btn" type="button" data-yaw="32">寒江孤舟</button>
+      </div>
+      <div class="compass-track">
+        <div id="compass-bead" class="compass-bead"></div>
+      </div>
+    </nav>
+
+    <div id="gesture-hint" class="gesture-hint">左右拖曳環繞・輕點水面起漣漪・揮動撥雲霧</div>
+
+    <!-- 底部極簡宣紙控制列 -->
+    <div class="dock-wrap">
+      <div id="season-popover" class="season-popover" role="menu" aria-label="選擇四時氛圍">
+        <button class="season-opt active" type="button" data-season="misty">煙雨</button>
+        <button class="season-opt" type="button" data-season="spring">春翠</button>
+        <button class="season-opt" type="button" data-season="autumn">秋楓</button>
+        <button class="season-opt" type="button" data-season="winter">冬雪</button>
+      </div>
+
+      <div class="dock" role="toolbar" aria-label="畫境互動工具">
+        <button id="btn-roam" class="dock-btn" type="button" title="自動緩慢漫遊（空白鍵）">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <polygon points="10,8.5 16,12 10,15.5" fill="currentColor" stroke="none"></polygon>
+          </svg>
+          <span>漫遊</span>
+        </button>
+
+        <button id="btn-season" class="dock-btn" type="button" title="切換四季氛圍（快捷鍵 1–4）" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3c2.5 3.5 5 6.5 5 10a5 5 0 1 1-10 0c0-3.5 2.5-6.5 5-10z"></path>
+          </svg>
+          <span id="season-btn-label">煙雨</span>
+        </button>
+
+        <button id="btn-kunpeng" class="dock-btn" type="button" title="喚起北冥鯤影化鵬（快捷鍵 K）">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 15c3-6 7-8 10-4 2-3 5-4 8-2-3 3-5 7-9 7-3 0-5-2-9-1z"></path>
+          </svg>
+          <span>鯤鵬</span>
+        </button>
+
+        <button id="btn-mic" class="dock-btn" type="button" title="麥克風聆風互動：吹氣或低吟可帶動雲霧水波">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+            <path d="M5 11a7 7 0 0 0 14 0"></path>
+            <line x1="12" y1="18" x2="12" y2="21"></line>
+          </svg>
+          <span>聆風</span>
+          <span id="mic-meter" class="mic-meter" aria-hidden="true"></span>
+        </button>
+
+        <span class="dock-divider" aria-hidden="true"></span>
+
+        <button id="btn-reset" class="dock-btn" type="button" title="回歸初景視角">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <polyline points="3 3 3 8 8 8"></polyline>
+          </svg>
+          <span>歸位</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 詩意提示與除錯列 -->
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="debug-bar" aria-hidden="true"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
