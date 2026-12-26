@@ -1,4 +1,5 @@
-// 水墨大氣互動層：流動雲霧（銜接 360° 接縫霧量＋揮動撥霧）、點水成漪、四時粒子與北冥鯤鵬意象
+// 水墨大氣互動層：流動雲霧（銜接 360° 接縫霧量＋揮動撥霧）、點水成漪、四時粒子、3D 鎖定流動飛瀑與北冥鯤鵬意象
+import * as THREE from 'three';
 
 export const SEASONS = {
   misty: {
@@ -47,6 +48,41 @@ export const SEASONS = {
   },
 };
 
+// 經 PLY 射線反算精準定位的 3D 瀑布世界座標（與 Three.js rotation.x = Math.PI 後座標一致）
+const WATERFALL_ANCHORS = [
+  {
+    id: 'gorge_main',
+    segment: 2, // scene360_3.ply（幽谷嵐影，yaw -117° 左側雙峰峽谷飛瀑）
+    top: new THREE.Vector3(18.78, 4.14, -2.58),
+    mid: new THREE.Vector3(18.51, 3.22, -2.68),
+    bot: new THREE.Vector3(18.4, 2.26, -2.65),
+    topWidth: 0.34,
+    botWidth: 0.72,
+  },
+  {
+    id: 'seg0_left_peak',
+    segment: 0, // scene360_1.ply（寒江孤舟，yaw 32° 左側遠峰峽谷飛瀑）
+    top: new THREE.Vector3(-12.06, 4.3, -18.98),
+    mid: new THREE.Vector3(-12.22, 3.45, -19.1),
+    bot: new THREE.Vector3(-12.32, 2.55, -19.16),
+    topWidth: 0.3,
+    botWidth: 0.62,
+  },
+  {
+    id: 'seg0_right_cliff',
+    segment: 0, // scene360_1.ply（寒江孤舟，yaw 32° 右側臨水崖壁飛瀑）
+    top: new THREE.Vector3(-2.4, 0.92, -21.52),
+    mid: new THREE.Vector3(-2.34, 0.16, -21.38),
+    bot: new THREE.Vector3(-2.32, -0.58, -21.32),
+    topWidth: 0.24,
+    botWidth: 0.54,
+  },
+];
+
+const _projTmp = new THREE.Vector3();
+const _projSide = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 
@@ -78,6 +114,30 @@ export class InkAtmosphere {
       speed: 0.35 + (i % 3) * 0.18,
       depth: 0.45 + (i / 5) * 0.55,
       inkMix: i % 2 === 0 ? 0.18 : 0.0, // 交錯宣白雲煙與淡墨煙嵐
+    }));
+
+    // 3D 鎖定流動瀑布粒子與水練絲帶
+    this.waterfallFlow = 0;
+    this.waterfallStrands = Array.from({ length: 7 }, (_, i) => ({
+      lane: (i / 6) * 2 - 1, // -1 .. +1 橫向分布
+      speed: 0.95 + (i % 3) * 0.22 + (i === 3 ? 0.18 : 0),
+      phase: i * 0.37,
+      widthMul: i === 2 || i === 3 || i === 4 ? 1.15 : 0.72,
+      alpha: i === 3 ? 0.68 : 0.36 + (1 - Math.abs((i / 6) * 2 - 1)) * 0.25,
+    }));
+    this.waterfallDrops = Array.from({ length: 28 }, (_, i) => ({
+      t: (i / 28 + Math.random() * 0.05) % 1,
+      lane: (Math.random() - 0.5) * 1.75,
+      speed: 0.62 + Math.random() * 0.55,
+      len: 0.07 + Math.random() * 0.09,
+      size: 0.9 + Math.random() * 1.5,
+      alpha: 0.28 + Math.random() * 0.45,
+    }));
+    this.waterfallSprays = Array.from({ length: 7 }, (_, i) => ({
+      phase: (i / 7) * Math.PI * 2,
+      driftX: (i / 6 - 0.5) * 2.2,
+      speed: 0.55 + (i % 3) * 0.18,
+      scale: 0.8 + (i % 4) * 0.22,
     }));
 
     // 預渲染宣紙感柔和雲霧筆觸貼圖（大幅減少每幀繪圖開銷）
@@ -356,9 +416,16 @@ export class InkAtmosphere {
   }
 
   /**
-   * 每幀更新並繪製所有水墨大氣、聲動水波紋路與聲捲煙霧動態元素。
+   * 每幀更新並繪製所有水墨大氣、3D 鎖定流動瀑布、聲動水波紋路與聲捲煙霧動態元素。
    */
-  updateAndDraw({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null }) {
+  updateAndDraw({
+    dt,
+    yaw,
+    seamMist = 0,
+    pendingSegment = false,
+    sound = null,
+    segmentCameras = [],
+  }) {
     this.time += dt;
     const ctx = this.ctx;
     const w = this.w;
@@ -421,7 +488,12 @@ export class InkAtmosphere {
       if (this.swirls[i].life <= 0) this.swirls.splice(i, 1);
     }
 
-    // 2. 潛游鯤影（於深水中朦朧悠游）
+    // 2. 3D 鎖定流動飛瀑（於前景雲霧與飛鳥之下繪製，自然融入山谷霧氣）
+    if (segmentCameras.length) {
+      this._drawWaterfalls(ctx, w, h, dt, segmentCameras, snd);
+    }
+
+    // 3. 潛游鯤影（於深水中朦朧悠游）
     if (this.creaturesEnabled) {
       this._updateMyth(dt, yawDelta, snd.level);
       if (this.myth.phase === 'kun' || this.myth.phase === 'transform') {
@@ -429,26 +501,196 @@ export class InkAtmosphere {
       }
     }
 
-    // 3. 聲動水波紋路（依即時頻譜於湖面織出層層水墨波紋與銀宣波光）
+    // 4. 聲動水波紋路（依即時頻譜於湖面織出層層水墨波紋與銀宣波光）
     this._drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd);
 
-    // 4. 流動山嵐雲霧＋聲捲煙絲＋接縫霧幕（隨低中高頻翻湧聚散）
+    // 5. 流動山嵐雲霧＋聲湧柔煙＋接縫霧幕（隨低中高頻翻湧聚散）
     this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, snd);
 
-    // 5. 水面同心墨漪與天際墨暈
+    // 6. 水面同心墨漪與天際墨暈
     this._drawRipplesAndBlooms(ctx, dt, yawDelta);
 
-    // 6. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
+    // 7. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
     if (this.creaturesEnabled && (this.myth.phase === 'transform' || this.myth.phase === 'peng')) {
       this._drawPengAndSplashes(ctx, w, h, dt);
     }
 
-    // 7. 四時微粒子（煙雨／春花／秋楓／冬雪）
+    // 8. 四時微粒子（煙雨／春花／秋楓／冬雪）
     this._drawSeasonParticles(ctx, w, h, dt, yawDelta, snd.level);
 
-    // 8. 極淡宣紙四周暈邊（增添畫卷沉浸感）
+    // 9. 極淡宣紙四周暈邊（增添畫卷沉浸感）
     this._drawScrollVignette(ctx, w, h);
+  }
+
+  _projectToScreen(worldVec, camera, w, h) {
+    _projTmp.copy(worldVec).project(camera);
+    // z > 1 表示位於相機背後
+    if (_projTmp.z > 1 || _projTmp.z < -1) return null;
+    return {
+      x: (_projTmp.x * 0.5 + 0.5) * w,
+      y: (-_projTmp.y * 0.5 + 0.5) * h,
+    };
+  }
+
+  _projectWorldSpanPx(worldVec, worldWidth, camera, w, h) {
+    const p0 = this._projectToScreen(worldVec, camera, w, h);
+    if (!p0) return 0;
+    _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion).multiplyScalar(worldWidth);
+    _projSide.copy(worldVec).add(_camRight);
+    const p1 = this._projectToScreen(_projSide, camera, w, h);
+    if (!p1) return 12;
+    return Math.max(4, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+  }
+
+  /**
+   * 將 3D 瀑布世界座標即時投影至畫面，繪製加速傾瀉的白練水流、飛沫水絲與瀑底翻湧水霧。
+   */
+  _drawWaterfalls(ctx, w, h, dt, segmentCameras, snd) {
+    const flowMul = 1 + snd.level * 0.55 + this.acousticGust * 0.35;
+    this.waterfallFlow += dt * flowMul;
+
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const brightR = Math.min(255, mr + 16);
+    const brightG = Math.min(255, mg + 16);
+    const brightB = Math.min(255, mb + 16);
+
+    // 更新瀑布飛沫粒子進度
+    for (const d of this.waterfallDrops) {
+      d.t = (d.t + dt * d.speed * flowMul) % 1;
+    }
+
+    for (const wf of WATERFALL_ANCHORS) {
+      const camEntry = segmentCameras.find((c) => c.segment === wf.segment);
+      if (!camEntry || camEntry.weight <= 0.02) continue;
+
+      const { camera, weight } = camEntry;
+      const pTop = this._projectToScreen(wf.top, camera, w, h);
+      const pMid = this._projectToScreen(wf.mid, camera, w, h);
+      const pBot = this._projectToScreen(wf.bot, camera, w, h);
+      if (!pTop || !pMid || !pBot) continue;
+
+      // 檢查是否在可視視窗附近
+      const minX = Math.min(pTop.x, pMid.x, pBot.x);
+      const maxX = Math.max(pTop.x, pMid.x, pBot.x);
+      const minY = Math.min(pTop.y, pMid.y, pBot.y);
+      const maxY = Math.max(pTop.y, pMid.y, pBot.y);
+      if (maxX < -120 || minX > w + 120 || maxY < -120 || minY > h + 120) continue;
+
+      const topW = this._projectWorldSpanPx(wf.top, wf.topWidth, camera, w, h);
+      const botW = this._projectWorldSpanPx(wf.bot, wf.botWidth, camera, w, h);
+      const fallHeight = Math.max(18, Math.hypot(pBot.x - pTop.x, pBot.y - pTop.y));
+
+      // 二次貝茲取樣函數（精準貼合崖壁微彎弧度）
+      const sampleSpine = (t) => {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * pTop.x + 2 * mt * t * pMid.x + t * t * pBot.x,
+          y: mt * mt * pTop.y + 2 * mt * t * pMid.y + t * t * pBot.y,
+          halfW: lerp(topW, botW, Math.pow(t, 0.85)) * 0.5,
+        };
+      };
+
+      ctx.save();
+      ctx.globalAlpha = clamp(weight * (1 - this.smoothedSeamMist * 0.45), 0, 1);
+
+      // 1. 柔和水瀑基底光帶（微弱淡墨兩側陰影＋宣白流瀑中心，與靜態模型無縫融合）
+      const baseGrad = ctx.createLinearGradient(pTop.x, pTop.y, pBot.x, pBot.y);
+      baseGrad.addColorStop(0, `rgba(${brightR},${brightG},${brightB},0.05)`);
+      baseGrad.addColorStop(0.14, `rgba(${brightR},${brightG},${brightB},0.34)`);
+      baseGrad.addColorStop(0.76, `rgba(${brightR},${brightG},${brightB},0.28)`);
+      baseGrad.addColorStop(1, `rgba(${mr},${mg},${mb},0)`);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = baseGrad;
+      ctx.lineWidth = lerp(topW, botW, 0.45) * 0.85;
+      ctx.beginPath();
+      ctx.moveTo(pTop.x, pTop.y);
+      ctx.quadraticCurveTo(pMid.x, pMid.y, pBot.x, pBot.y);
+      ctx.stroke();
+
+      // 2. 七股連續下墜的絲綢水練（帶重力加速感與交錯亮暗紋理）
+      for (const st of this.waterfallStrands) {
+        const segmentsCount = 3;
+        for (let segIdx = 0; segIdx < segmentsCount; segIdx++) {
+          const rawT = (this.waterfallFlow * st.speed + st.phase + segIdx / segmentsCount) % 1;
+          // 重力加速曲線：上部緩緩溢流，中下部飛瀉加速
+          const tHead = Math.pow(rawT, 1.28);
+          const spanT = 0.24 + rawT * 0.14;
+          const tTail = Math.max(0, tHead - spanT);
+          if (tHead <= tTail + 0.01) continue;
+
+          const p0 = sampleSpine(tTail);
+          const p1 = sampleSpine((tTail + tHead) * 0.5);
+          const p2 = sampleSpine(tHead);
+
+          const sway = Math.sin(this.time * 4.5 + st.phase * 6 + segIdx * 2.1) * 0.12;
+          const x0 = p0.x + (st.lane + sway) * p0.halfW * 0.72;
+          const x1 = p1.x + (st.lane - sway * 0.6) * p1.halfW * 0.78;
+          const x2 = p2.x + (st.lane + sway * 0.8) * p2.halfW * 0.86;
+
+          const env = Math.sin(rawT * Math.PI);
+          const a = clamp(st.alpha * env * (0.72 + snd.level * 0.35), 0, 0.85);
+          if (a < 0.02) continue;
+
+          const strandGrad = ctx.createLinearGradient(x0, p0.y, x2, p2.y);
+          strandGrad.addColorStop(0, `rgba(${brightR},${brightG},${brightB},0)`);
+          strandGrad.addColorStop(0.45, `rgba(${brightR},${brightG},${brightB},${a.toFixed(3)})`);
+          strandGrad.addColorStop(1, `rgba(255,255,255,${(a * 0.85).toFixed(3)})`);
+
+          ctx.strokeStyle = strandGrad;
+          ctx.lineWidth = Math.max(1.0, topW * 0.16 * st.widthMul);
+          ctx.beginPath();
+          ctx.moveTo(x0, p0.y);
+          ctx.quadraticCurveTo(x1, p1.y, x2, p2.y);
+          ctx.stroke();
+        }
+      }
+
+      // 3. 飛瀉水花與淡墨細絲（呈現清冽流速與層次）
+      for (const d of this.waterfallDrops) {
+        const t1 = Math.pow(d.t, 1.38);
+        const t0 = Math.max(0, t1 - d.len * (0.65 + t1 * 0.85));
+        const aPt = sampleSpine(t0);
+        const bPt = sampleSpine(t1);
+        const fade = Math.sin(d.t * Math.PI);
+        if (fade < 0.04) continue;
+
+        const ax = aPt.x + d.lane * aPt.halfW * 0.58;
+        const bx = bPt.x + d.lane * bPt.halfW * 0.68;
+
+        // 偶爾夾雜極淡青墨水影絲，增加水墨層次感而非死白
+        const isInkTint = d.size < 1.25;
+        ctx.strokeStyle = isInkTint
+          ? `rgba(${ir},${ig},${ib},${(d.alpha * fade * 0.28).toFixed(3)})`
+          : `rgba(255,255,255,${(d.alpha * fade * 0.88).toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.8, (d.size * topW) / 18);
+        ctx.beginPath();
+        ctx.moveTo(ax, aPt.y);
+        ctx.lineTo(bx, bPt.y);
+        ctx.stroke();
+      }
+
+      // 4. 瀑底翻湧水霧（持續向上緩升、隨聲音增強吐息）
+      for (const sp of this.waterfallSprays) {
+        const cycle = (this.waterfallFlow * sp.speed + sp.phase / (Math.PI * 2)) % 1;
+        const rise = Math.sin(cycle * Math.PI * 0.5) * fallHeight * (0.28 + snd.bass * 0.16);
+        const spread = sp.driftX * botW * (0.42 + cycle * 0.55);
+        const sx = pBot.x + spread;
+        const sy = pBot.y - rise + botW * 0.15;
+        const sw = botW * (1.8 + cycle * 1.45) * sp.scale * (1 + snd.bass * 0.35);
+        const sh = botW * (0.95 + cycle * 0.85) * sp.scale;
+        const sa = Math.sin(cycle * Math.PI) * (0.32 + snd.level * 0.22);
+        if (sa < 0.015) continue;
+
+        ctx.save();
+        ctx.globalAlpha = clamp(sa * weight, 0, 0.58);
+        ctx.drawImage(this.cloudSprites[Math.floor(sp.phase) % 3], sx - sw * 0.5, sy - sh * 0.5, sw, sh);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
   }
 
   /**

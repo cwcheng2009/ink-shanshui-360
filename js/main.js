@@ -668,6 +668,7 @@ function tick(now) {
       seamMist: picked.mist,
       pendingSegment: picked.pendingSegment,
       sound: audioState,
+      segmentCameras: engine.getVisibleSegmentCameras(),
     });
   }
 

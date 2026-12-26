@@ -256,6 +256,7 @@ export class SplatEngine {
           elevate,
           zoomMul,
         });
+        l.camera.updateMatrixWorld(true);
         l.renderer.render(l.world, l.camera);
       });
 
@@ -279,6 +280,21 @@ export class SplatEngine {
 
     this.lastPicked = { ...picked, pendingSegment };
     return this.lastPicked;
+  }
+
+  /**
+   * 取得目前畫面中可見段落的 Three.js 相機與混合權重，供 3D 錨點（如流動瀑布）精準投影。
+   */
+  getVisibleSegmentCameras() {
+    const out = [];
+    if (!this.lastPicked?.views) return out;
+    for (const v of this.lastPicked.views) {
+      if (!this.readySegments.has(v.segment)) continue;
+      const layer = this.layers[v.segment % this.layers.length];
+      if (!layer) continue;
+      out.push({ segment: v.segment, weight: v.weight, camera: layer.camera });
+    }
+    return out;
   }
 
   getActiveSegmentInfo() {
