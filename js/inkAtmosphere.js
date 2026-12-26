@@ -637,43 +637,44 @@ export class InkAtmosphere {
 
       const px = m.x * w;
       const py = m.y * h;
-      const r = m.size * m.depth * (0.78 + band * 0.95 + snd.bass * 0.45);
+      const r = m.size * m.depth * (0.58 + band * 0.65 + snd.bass * 0.32);
       const envY = Math.sin(clamp(m.y, 0, 1) * Math.PI);
-      const a = clamp((0.2 + band * 0.55 + snd.level * 0.25) * envY * this.soundMotesFade, 0, 0.82);
+      const a = clamp((0.18 + band * 0.46 + snd.level * 0.22) * envY * this.soundMotesFade, 0, 0.72);
       if (a < 0.02) continue;
 
-      const col =
+      const rgb =
         m.tone === 'light'
-          ? `rgba(${Math.min(255, mr + 22)},${Math.min(255, mg + 22)},${Math.min(255, mb + 22)},${a.toFixed(3)})`
+          ? `${Math.min(255, mr + 22)},${Math.min(255, mg + 22)},${Math.min(255, mb + 22)}`
           : m.tone === 'blossom'
-            ? `rgba(218,154,162,${(a * 0.78).toFixed(3)})`
-            : `rgba(${ir},${ig},${ib},${(a * 0.82).toFixed(3)})`;
+            ? '216,152,160'
+            : `${ir},${ig},${ib}`;
+      const col = `rgba(${rgb},${(m.tone === 'ink' ? a * 0.72 : a * 0.82).toFixed(3)})`;
 
-      // 隨聲音能量拖出極細微的上升水墨微絲
-      if (band > 0.25 || snd.level > 0.3) {
-        const tailLen = r * (2.2 + band * 5.2 + snd.bass * 3.2);
-        ctx.strokeStyle = col;
-        ctx.lineWidth = Math.max(0.7, r * 0.42);
+      // 極柔和漸淡的上升水墨氣流尾韻（無生硬線段感）
+      if (band > 0.3 || snd.level > 0.35) {
+        const tailLen = r * (2.6 + band * 4.2 + snd.bass * 2.4);
+        const tx = px - swirlX * 110;
+        const ty = py + tailLen;
+        const tg = ctx.createLinearGradient(px, py, tx, ty);
+        tg.addColorStop(0, `rgba(${rgb},${(a * 0.28).toFixed(3)})`);
+        tg.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.strokeStyle = tg;
+        ctx.lineWidth = Math.max(0.6, r * 0.55);
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(px, py);
-        ctx.lineTo(px - swirlX * 140, py + tailLen);
+        ctx.lineTo(tx, ty);
         ctx.stroke();
       }
 
-      // 外層柔墨氣暈＋中心清晰微粒
-      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.6);
+      // 柔邊墨塵微光暈＋細緻點心
+      const g = ctx.createRadialGradient(px, py, 0, px, py, r * 2.2);
       g.addColorStop(0, col);
-      g.addColorStop(0.42, col);
-      g.addColorStop(1, 'rgba(0,0,0,0)');
+      g.addColorStop(0.38, `rgba(${rgb},${(a * 0.32).toFixed(3)})`);
+      g.addColorStop(1, `rgba(${rgb},0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(px, py, r * 2.6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(px, py, Math.max(1.0, r * 0.65), 0, Math.PI * 2);
+      ctx.arc(px, py, r * 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
