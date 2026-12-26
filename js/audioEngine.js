@@ -1,13 +1,17 @@
-// 背景音樂無縫循環（218 秒交叉淡接避開結尾 9 秒無聲）＋ 麥克風「聆風」收音互動引擎
+// 背景音樂無縫循環（218 秒交叉淡接）＋ 雙聲源（配樂／麥克風「聆風」）即時頻譜聲學分析引擎
 const CROSSFADE_AT = 218.0; // bgm.m4a 全長 230 秒，約 221 秒起無聲，於 218 秒起淡入開頭
 const CROSSFADE_DUR = 3.2;
 const TARGET_VOLUME = 0.82;
+
+const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 
 export class AudioEngine {
   constructor(bgmUrl = './assets/audio/bgm.m4a') {
     this.bgmUrl = bgmUrl;
     this.ctx = null;
     this.masterGain = null;
+    this.bgmAnalyser = null;
+    this.bgmFreqData = null;
     this.decks = [];
     this.activeIdx = 0;
     this.isCrossfading = false;
@@ -19,12 +23,26 @@ export class AudioEngine {
     this.micStream = null;
     this.micSource = null;
     this.micAnalyser = null;
-    this.micData = null;
-    this.noiseFloor = 0.018;
-    this.smoothedLevel = 0;
-    this.prevLevel = 0;
+    this.micTimeData = null;
+    this.micFreqData = null;
+    this.noiseFloor = 0.014;
+
+    // 平滑化聲學狀態
+    this.smooth = {
+      level: 0,
+      bass: 0,
+      mid: 0,
+      high: 0,
+      prevEnergy: 0,
+      micLevel: 0,
+      prevMicLevel: 0,
+    };
+    this.spectrum = new Float32Array(24);
     this.sustainedTimer = 0;
     this.lastSummonAt = 0;
+
+    // 選用測試／外部聲音注入（僅供自動化視覺驗證或除錯使用）
+    this._testPulse = null;
   }
 
   _ensureContext() {
@@ -33,6 +51,14 @@ export class AudioEngine {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0;
+
+      // 配樂即時頻譜分析節點（並聯接出，不影響音質）
+      this.bgmAnalyser = this.ctx.createAnalyser();
+      this.bgmAnalyser.fftSize = 256;
+      this.bgmAnalyser.smoothingTimeConstant = 0.76;
+      this.bgmFreqData = new Uint8Array(this.bgmAnalyser.frequencyBinCount);
+
+      this.masterGain.connect(this.bgmAnalyser);
       this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
@@ -157,15 +183,16 @@ export class AudioEngine {
 
       this.micSource = this.ctx.createMediaStreamSource(this.micStream);
       this.micAnalyser = this.ctx.createAnalyser();
-      this.micAnalyser.fftSize = 512;
-      this.micAnalyser.smoothingTimeConstant = 0.8;
+      this.micAnalyser.fftSize = 256;
+      this.micAnalyser.smoothingTimeConstant = 0.72;
       // 僅接至 AnalyserNode，不接往喇叭輸出，避免回授嘯叫
       this.micSource.connect(this.micAnalyser);
 
-      this.micData = new Float32Array(this.micAnalyser.fftSize);
-      this.noiseFloor = 0.016;
-      this.smoothedLevel = 0;
-      this.prevLevel = 0;
+      this.micTimeData = new Float32Array(this.micAnalyser.fftSize);
+      this.micFreqData = new Uint8Array(this.micAnalyser.frequencyBinCount);
+      this.noiseFloor = 0.012;
+      this.smooth.micLevel = 0;
+      this.smooth.prevMicLevel = 0;
       this.sustainedTimer = 0;
       this.micActive = true;
       return { active: true };
@@ -193,60 +220,114 @@ export class AudioEngine {
       this.micStream = null;
     }
     this.micAnalyser = null;
-    this.micData = null;
+    this.micTimeData = null;
+    this.micFreqData = null;
     this.micActive = false;
-    this.smoothedLevel = 0;
-    this.prevLevel = 0;
+    this.smooth.micLevel = 0;
+    this.smooth.prevMicLevel = 0;
     this.sustainedTimer = 0;
   }
 
+  _extractBands(freqBytes, gainMul = 1.0) {
+    // fftSize = 256 -> 128 bins (假設 44.1kHz~48kHz，每 bin 約 180Hz)
+    // bass: bins 0..3 (~0-700Hz), mid: bins 4..18 (~700-3.3kHz), high: bins 19..56 (~3.3k-10kHz)
+    const avgRange = (start, end) => {
+      let sum = 0;
+      const hi = Math.min(freqBytes.length, end);
+      for (let i = start; i < hi; i++) sum += freqBytes[i];
+      return hi > start ? sum / ((hi - start) * 255) : 0;
+    };
+    const bass = clamp(avgRange(0, 4) * 1.45 * gainMul, 0, 1);
+    const mid = clamp(avgRange(4, 18) * 1.85 * gainMul, 0, 1);
+    const high = clamp(avgRange(18, 56) * 2.4 * gainMul, 0, 1);
+    const level = clamp(bass * 0.42 + mid * 0.42 + high * 0.28, 0, 1);
+
+    // 壓縮為 24 條水墨聲紋頻譜供水面波紋直接使用
+    for (let k = 0; k < this.spectrum.length; k++) {
+      const b0 = Math.floor((k / this.spectrum.length) * 48);
+      const b1 = Math.max(b0 + 1, Math.floor(((k + 1) / this.spectrum.length) * 48));
+      const v = clamp(avgRange(b0, b1) * 1.9 * gainMul, 0, 1);
+      this.spectrum[k] += (v - this.spectrum[k]) * 0.35;
+    }
+
+    return { level, bass, mid, high };
+  }
+
   /**
-   * 每影格更新：檢查 218 秒交叉淡接，並回傳麥克風音量動態指標。
+   * 僅供測試或無音訊沙盒檢驗「聲動水紋＋聲捲煙霧」效果使用。
+   */
+  injectTestSound(level = 0.85, durationMs = 2500) {
+    this._testPulse = { level: clamp(level, 0, 1), until: performance.now() + durationMs };
+  }
+
+  /**
+   * 每影格更新：檢查 218 秒交叉淡接，並回傳整合後的即時聲學頻段指標（配樂＋麥克風）。
    */
   update(dt, nowMs) {
     // 1. 檢查配樂無縫交叉淡接
     if (this.isStarted && this.decks.length === 2 && !this.isCrossfading) {
       const active = this.decks[this.activeIdx];
       const dur = active.el.duration;
-      const triggerAt = Number.isFinite(dur) && dur > 15 ? Math.min(CROSSFADE_AT, dur - 6) : CROSSFADE_AT;
+      const triggerAt =
+        Number.isFinite(dur) && dur > 15 ? Math.min(CROSSFADE_AT, dur - 6) : CROSSFADE_AT;
 
       if (!active.el.paused && active.el.currentTime >= triggerAt) {
         this._beginCrossfade();
       } else if (active.el.ended) {
-        // 萬一發生意外結尾，立即無縫重新銜接
         this._beginCrossfade(0.8);
       }
     }
 
-    // 2. 分析麥克風能量（吹氣、低吟、拍掌皆可帶動雲霧水波）
-    let intensity = 0;
-    let peak = 0;
+    // 2. 分析背景配樂頻譜（只要播放中且未靜音即即時驅動水波與雲霧）
+    let bgm = { level: 0, bass: 0, mid: 0, high: 0 };
+    const activeDeck = this.decks[this.activeIdx]?.el;
+    const bgmPlaying = Boolean(this.isStarted && !this.isMuted && activeDeck && !activeDeck.paused);
+
+    if (bgmPlaying && this.bgmAnalyser && this.bgmFreqData) {
+      this.bgmAnalyser.getByteFrequencyData(this.bgmFreqData);
+      bgm = this._extractBands(this.bgmFreqData, 1.15);
+    }
+
+    // 3. 分析麥克風「聆風」能量與頻段（吹氣、低吟、說話、拍掌）
+    let mic = { level: 0, bass: 0, mid: 0, high: 0 };
+    let micPeak = 0;
     let summonTriggered = false;
 
-    if (this.micActive && this.micAnalyser && this.micData) {
-      this.micAnalyser.getFloatTimeDomainData(this.micData);
+    if (this.micActive && this.micAnalyser && this.micTimeData && this.micFreqData) {
+      this.micAnalyser.getFloatTimeDomainData(this.micTimeData);
       let sumSq = 0;
-      for (let i = 0; i < this.micData.length; i++) {
-        sumSq += this.micData[i] * this.micData[i];
+      for (let i = 0; i < this.micTimeData.length; i++) {
+        sumSq += this.micTimeData[i] * this.micTimeData[i];
       }
-      const rms = Math.sqrt(sumSq / this.micData.length);
+      const rms = Math.sqrt(sumSq / this.micTimeData.length);
 
-      // 緩慢追蹤環境底噪，忽略冷氣或喇叭細微底噪
-      const floorRate = rms < this.noiseFloor ? 0.08 : 0.004;
-      this.noiseFloor = Math.max(0.006, Math.min(0.08, this.noiseFloor + (rms - this.noiseFloor) * floorRate));
+      // 自適應底噪追蹤，過濾冷氣等穩定背景雜音但保留輕聲與吹氣靈敏度
+      const floorRate = rms < this.noiseFloor ? 0.1 : 0.003;
+      this.noiseFloor = clamp(this.noiseFloor + (rms - this.noiseFloor) * floorRate, 0.005, 0.06);
 
-      const effective = Math.max(0, rms - this.noiseFloor * 1.45);
-      const rawIntensity = Math.min(1, effective * 7.5);
-      this.smoothedLevel += (rawIntensity - this.smoothedLevel) * (1 - Math.exp(-dt * 12));
-      intensity = this.smoothedLevel;
+      const effective = Math.max(0, rms - this.noiseFloor * 1.28);
+      const rawMicLevel = clamp(effective * 10.5, 0, 1);
 
-      const delta = intensity - this.prevLevel;
-      peak = delta > 0.08 ? Math.min(1, delta * 3.5) : 0;
-      this.prevLevel = intensity;
+      this.micAnalyser.getByteFrequencyData(this.micFreqData);
+      const micBands = this._extractBands(this.micFreqData, 1.35);
 
-      if (intensity > 0.45) {
+      // 以去底噪後的有效音量加權各頻段，確保安靜時不誤觸、出聲時立刻鮮明
+      const gate = clamp(rawMicLevel * 1.45, 0, 1);
+      mic = {
+        level: Math.max(rawMicLevel, micBands.level * gate),
+        bass: clamp(Math.max(rawMicLevel * 0.85, micBands.bass * gate * 1.15), 0, 1),
+        mid: clamp(Math.max(rawMicLevel * 0.9, micBands.mid * gate * 1.2), 0, 1),
+        high: clamp(Math.max(rawMicLevel * 0.75, micBands.high * gate * 1.25), 0, 1),
+      };
+
+      this.smooth.micLevel += (mic.level - this.smooth.micLevel) * (1 - Math.exp(-dt * 14));
+      const micRate = (this.smooth.micLevel - this.smooth.prevMicLevel) / Math.max(dt, 0.012);
+      micPeak = micRate > 0.75 ? clamp((micRate - 0.5) * 0.45, 0, 1) : 0;
+      this.smooth.prevMicLevel = this.smooth.micLevel;
+
+      if (this.smooth.micLevel > 0.42) {
         this.sustainedTimer += dt;
-        if (this.sustainedTimer > 0.7 && nowMs - this.lastSummonAt > 14000) {
+        if (this.sustainedTimer > 0.65 && nowMs - this.lastSummonAt > 12000) {
           summonTriggered = true;
           this.lastSummonAt = nowMs;
           this.sustainedTimer = 0;
@@ -256,12 +337,60 @@ export class AudioEngine {
       }
     }
 
+    // 4. 合併配樂與麥克風聲學能量（若啟用測試脈衝則覆寫模擬）
+    let targetLevel = Math.max(bgm.level * 0.88, mic.level * 1.15);
+    let targetBass = Math.max(bgm.bass * 0.85, mic.bass * 1.15);
+    let targetMid = Math.max(bgm.mid * 0.9, mic.mid * 1.15);
+    let targetHigh = Math.max(bgm.high * 0.9, mic.high * 1.15);
+    let source = this.micActive && mic.level > bgm.level * 0.5 ? 'mic' : bgmPlaying ? 'bgm' : 'none';
+
+    if (this._testPulse && nowMs < this._testPulse.until) {
+      const t = nowMs * 0.008;
+      const lvl = this._testPulse.level;
+      targetLevel = lvl * (0.72 + Math.sin(t * 1.7) * 0.28);
+      targetBass = lvl * (0.68 + Math.sin(t * 1.1) * 0.32);
+      targetMid = lvl * (0.7 + Math.cos(t * 2.3) * 0.3);
+      targetHigh = lvl * (0.62 + Math.sin(t * 3.9) * 0.38);
+      for (let k = 0; k < this.spectrum.length; k++) {
+        this.spectrum[k] = clamp(
+          lvl * (0.45 + 0.55 * Math.abs(Math.sin(t * 1.8 + k * 0.55))),
+          0,
+          1
+        );
+      }
+      source = 'test';
+    } else if (!bgmPlaying && !this.micActive) {
+      for (let k = 0; k < this.spectrum.length; k++) {
+        this.spectrum[k] *= Math.exp(-dt * 6);
+      }
+    }
+
+    const attack = 1 - Math.exp(-dt * 14);
+    const release = 1 - Math.exp(-dt * 6);
+    const smoothFollow = (cur, target) => cur + (target - cur) * (target > cur ? attack : release);
+
+    this.smooth.level = smoothFollow(this.smooth.level, clamp(targetLevel, 0, 1));
+    this.smooth.bass = smoothFollow(this.smooth.bass, clamp(targetBass, 0, 1));
+    this.smooth.mid = smoothFollow(this.smooth.mid, clamp(targetMid, 0, 1));
+    this.smooth.high = smoothFollow(this.smooth.high, clamp(targetHigh, 0, 1));
+
+    const energyRate = (this.smooth.level - this.smooth.prevEnergy) / Math.max(dt, 0.012);
+    const bgmPeak = energyRate > 0.55 ? clamp((energyRate - 0.35) * 0.45, 0, 1) : 0;
+    this.smooth.prevEnergy = this.smooth.level;
+
     return {
       micActive: this.micActive,
-      intensity,
-      peak,
+      source,
+      level: this.smooth.level,
+      bass: this.smooth.bass,
+      mid: this.smooth.mid,
+      high: this.smooth.high,
+      peak: Math.max(bgmPeak, micPeak),
+      spectrum: this.spectrum,
+      intensity: this.smooth.micLevel, // 保留供麥克風指示燈與鏡頭呼吸使用
+      micPeak,
       summonTriggered,
-      bgmTime: this.decks[this.activeIdx]?.el.currentTime || 0,
+      bgmTime: activeDeck?.currentTime || 0,
     };
   }
 

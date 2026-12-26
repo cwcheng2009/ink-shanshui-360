@@ -657,15 +657,17 @@ function tick(now) {
     zoomMul,
   });
 
-  // 8. 繪製水墨雲霧、水面漣漪、四時粒子與鯤鵬（入畫後全速運轉）
+  // 8. 繪製水墨雲霧、聲動水波紋路、水面漣漪、四時粒子與鯤鵬（入畫後全速運轉）
   if (hasEntered) {
+    if (params.get('soundtest') === '1' && !audio._testPulse) {
+      audio.injectTestSound(0.82, 60000);
+    }
     atmosphere.updateAndDraw({
       dt,
       yaw: picked.yaw,
       seamMist: picked.mist,
       pendingSegment: picked.pendingSegment,
-      micIntensity: audioState.intensity,
-      micPeak: audioState.peak,
+      sound: audioState,
     });
   }
 
@@ -701,10 +703,12 @@ function tick(now) {
       ...info,
       push: Number(renderPush.toFixed(2)),
       freeWalk,
+      soundLevel: Number(audioState.level.toFixed(2)),
+      soundSource: audioState.source,
       bgmTime: audioState.bgmTime,
     };
     if (debugBar.classList.contains('open')) {
-      debugBar.textContent = `${freeWalk ? '自由入景' : '畫卷'} | yaw ${info.yaw.toFixed(1)}° | push ${renderPush.toFixed(2)} | seg ${info.segmentIndex + 1}/${info.totalCount} (${info.readyCount} ready) | mist ${(info.mist * 100).toFixed(0)}% | ${currentFps} fps`;
+      debugBar.textContent = `${freeWalk ? '自由入景' : '畫卷'} | yaw ${info.yaw.toFixed(1)}° | push ${renderPush.toFixed(2)} | snd ${(audioState.level * 100).toFixed(0)}%(${audioState.source}) | mist ${(info.mist * 100).toFixed(0)}% | ${currentFps} fps`;
     }
   }
 

@@ -67,6 +67,19 @@ export class InkAtmosphere {
     this.prevYaw = -250;
     this.smoothedSeamMist = 0;
 
+    // 聲動水波與聲捲煙絲狀態
+    this.waterPhase = 0;
+    this.waterScrollX = 0;
+    this.soundRippleCooldown = 0;
+    this.acousticGust = 0;
+    this.smokeRibbons = Array.from({ length: 6 }, (_, i) => ({
+      yBase: 0.27 + i * 0.068,
+      phase: i * 1.15,
+      speed: 0.35 + (i % 3) * 0.18,
+      depth: 0.45 + (i / 5) * 0.55,
+      inkMix: i % 2 === 0 ? 0.18 : 0.0, // 交錯宣白雲煙與淡墨煙嵐
+    }));
+
     // 預渲染宣紙感柔和雲霧筆觸貼圖（大幅減少每幀繪圖開銷）
     this.cloudSprites = this._createCloudSprites();
 
@@ -343,13 +356,24 @@ export class InkAtmosphere {
   }
 
   /**
-   * 每幀更新並繪製所有水墨大氣與動態元素。
+   * 每幀更新並繪製所有水墨大氣、聲動水波紋路與聲捲煙霧動態元素。
    */
-  updateAndDraw({ dt, yaw, seamMist = 0, pendingSegment = false, micIntensity = 0, micPeak = 0 }) {
+  updateAndDraw({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null }) {
     this.time += dt;
     const ctx = this.ctx;
     const w = this.w;
     const h = this.h;
+
+    const snd = sound || {
+      level: 0,
+      bass: 0,
+      mid: 0,
+      high: 0,
+      peak: 0,
+      micPeak: 0,
+      intensity: 0,
+      spectrum: null,
+    };
 
     ctx.clearRect(0, 0, w, h);
 
@@ -371,9 +395,24 @@ export class InkAtmosphere {
     const targetMist = pendingSegment ? Math.max(seamMist, 0.92) : seamMist;
     this.smoothedSeamMist += (targetMist - this.smoothedSeamMist) * (1 - Math.exp(-dt * 5.5));
 
-    // 麥克風突波可激起水面微漪
-    if (micPeak > 0.28 && this.ripples.length < 10) {
-      this.addWaterRipple(w * (0.28 + Math.random() * 0.44), h * (0.62 + Math.random() * 0.24), 0.75 + micPeak * 0.5);
+    // 聲音突波帶動山谷氣流與湖面同心墨漪
+    if (snd.peak > 0.16) {
+      this.acousticGust = Math.min(1.6, this.acousticGust + snd.peak * 0.85);
+    }
+    this.acousticGust *= Math.exp(-dt * 2.2);
+
+    this.soundRippleCooldown = Math.max(0, this.soundRippleCooldown - dt);
+    const rippleTrigger = Math.max(snd.peak, snd.micPeak * 1.25);
+    if (
+      (rippleTrigger > 0.15 || snd.level > 0.52) &&
+      this.soundRippleCooldown <= 0 &&
+      this.ripples.length < 15
+    ) {
+      const rx = w * (0.16 + Math.random() * 0.68);
+      const ry = h * (0.62 + Math.random() * 0.31);
+      const scale = 0.72 + snd.bass * 0.95 + rippleTrigger * 0.55;
+      this.addWaterRipple(rx, ry, scale);
+      this.soundRippleCooldown = snd.level > 0.55 ? 0.24 : 0.42;
     }
 
     // 1. 衰減揮動氣流
@@ -382,35 +421,128 @@ export class InkAtmosphere {
       if (this.swirls[i].life <= 0) this.swirls.splice(i, 1);
     }
 
-    // 2. 潛游鯤影（於雲霧下方繪製，呈現在深水中的朦朧感）
+    // 2. 潛游鯤影（於深水中朦朧悠游）
     if (this.creaturesEnabled) {
-      this._updateMyth(dt, yawDelta, micIntensity);
+      this._updateMyth(dt, yawDelta, snd.level);
       if (this.myth.phase === 'kun' || this.myth.phase === 'transform') {
         this._drawKun(ctx, w, h);
       }
     }
 
-    // 3. 流動山嵐雲霧＋接縫霧幕（自然融合四段交界）
-    this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, micIntensity);
+    // 3. 聲動水波紋路（依即時頻譜於湖面織出層層水墨波紋與銀宣波光）
+    this._drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd);
 
-    // 4. 水面墨漪與天際墨暈
+    // 4. 流動山嵐雲霧＋聲捲煙絲＋接縫霧幕（隨低中高頻翻湧聚散）
+    this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, snd);
+
+    // 5. 水面同心墨漪與天際墨暈
     this._drawRipplesAndBlooms(ctx, dt, yawDelta);
 
-    // 5. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
+    // 6. 遠空飛鳥與凌雲大鵬（於雲霧之上展翅）
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
     if (this.creaturesEnabled && (this.myth.phase === 'transform' || this.myth.phase === 'peng')) {
       this._drawPengAndSplashes(ctx, w, h, dt);
     }
 
-    // 6. 四時微粒子（煙雨／春花／秋楓／冬雪）
-    this._drawSeasonParticles(ctx, w, h, dt, yawDelta, micIntensity);
+    // 7. 四時微粒子（煙雨／春花／秋楓／冬雪）
+    this._drawSeasonParticles(ctx, w, h, dt, yawDelta, snd.level);
 
-    // 7. 極淡宣紙四周暈邊（增添畫卷沉浸感）
+    // 8. 極淡宣紙四周暈邊（增添畫卷沉浸感）
     this._drawScrollVignette(ctx, w, h);
   }
 
-  _drawMistLayer(ctx, w, h, dt, yawDelta, ambientMist, micIntensity) {
+  /**
+   * 隨聲音即時生成的湖面水墨波紋（透視分層：低頻長湧、中頻波紋、高頻水光）。
+   */
+  _drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd) {
+    const energy = clamp(snd.level * 1.15 + this.acousticGust * 0.25, 0, 1.35);
+    this.waterPhase += dt * (1.1 + energy * 3.8 + snd.mid * 2.4);
+    this.waterScrollX -= yawDelta * 3.4;
+
+    // 聲音極靜時僅留幾乎不可察的微瀾；一有樂聲或人聲便清晰浮現水墨紋路
+    const baseVis = 0.03 + clamp(energy * 0.92, 0, 0.95);
+    if (baseVis < 0.04) return;
+
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
     const [mr, mg, mb] = this.mistColor.map(Math.round);
+    const spec = snd.spectrum;
+    const rows = 13;
+    const cols = 34;
+
+    ctx.save();
+    for (let r = 0; r < rows; r++) {
+      const df = r / (rows - 1); // 0 = 遠岸細波, 1 = 近岸寬瀾
+      const persp = df * df;
+      const yBase = h * (0.59 + persp * 0.37);
+
+      // 依遠近調整波幅與線寬
+      const amp = (1.6 + persp * 11.5) * (0.28 + snd.bass * 1.05 + snd.mid * 0.85);
+      const freq = 0.022 - persp * 0.011;
+      const rowAlpha = baseVis * (0.1 + persp * 0.24) * (0.75 + snd.mid * 0.45);
+      const specBinOffset = (r * 2) % (spec ? spec.length : 1);
+
+      // 1. 淡墨水波紋主線
+      ctx.beginPath();
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        const x = u * w;
+        const specVal = spec
+          ? spec[(Math.floor(u * (spec.length - 1)) + specBinOffset) % spec.length]
+          : energy * 0.5;
+
+        // 兩端柔化，中央水面波紋最為豐沛
+        const edgeEnv = Math.sin(u * Math.PI);
+        const wave1 = Math.sin((x - this.waterScrollX) * freq + this.waterPhase + r * 0.9);
+        const wave2 = Math.cos(
+          (x - this.waterScrollX) * freq * 2.15 - this.waterPhase * 1.45 + r * 1.7
+        );
+        const localAmp = amp * (0.45 + specVal * 1.15) * (0.35 + edgeEnv * 0.65);
+        const y = yBase + (wave1 * 0.65 + wave2 * 0.35) * localAmp;
+
+        if (c === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+
+      ctx.strokeStyle = `rgba(${ir},${ig},${ib},${clamp(rowAlpha, 0, 0.44).toFixed(3)})`;
+      ctx.lineWidth = 0.8 + persp * (1.2 + snd.bass * 1.1);
+      ctx.stroke();
+
+      // 2. 伴隨一道高頻宣白水光波脊（呈現水面受聲震盪的細膩光紋）
+      if (energy > 0.14) {
+        ctx.beginPath();
+        for (let c = 0; c <= cols; c++) {
+          const u = c / cols;
+          const x = u * w;
+          const specVal = spec
+            ? spec[(Math.floor(u * (spec.length - 1)) + specBinOffset) % spec.length]
+            : energy * 0.5;
+          const edgeEnv = Math.sin(u * Math.PI);
+          const wave = Math.sin((x - this.waterScrollX) * freq + this.waterPhase + r * 0.9 + 0.55);
+          const y =
+            yBase +
+            2.2 +
+            persp * 2.6 +
+            wave * amp * (0.4 + specVal * 1.0) * (0.35 + edgeEnv * 0.65);
+
+          if (c === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        const glintAlpha = clamp(
+          (0.08 + snd.high * 0.28 + snd.mid * 0.16) * (0.45 + persp * 0.65) * baseVis,
+          0,
+          0.46
+        );
+        ctx.strokeStyle = `rgba(${Math.min(255, mr + 14)},${Math.min(255, mg + 14)},${Math.min(255, mb + 14)},${glintAlpha.toFixed(3)})`;
+        ctx.lineWidth = 0.7 + persp * 0.9;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawMistLayer(ctx, w, h, dt, yawDelta, ambientMist, snd) {
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
     const seam = this.smoothedSeamMist;
 
     // 接縫處柔和漸層薄霧幕（平滑遮住四段交界差異，不呈現僵硬灰板）
@@ -425,17 +557,27 @@ export class InkAtmosphere {
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 流動雲煙帶（隨鏡頭視差漂移、受滑鼠揮動撥散、受麥克風吹動加速）
-    const windBoost = 1 + micIntensity * 2.8 + seam * 1.1;
-    const globalBoost = ambientMist + seam * 0.82 + micIntensity * 0.16;
+    // 1. 流動雲煙帶（隨聲音能量加速飄移、低頻膨脹翻湧、突波受風吹捲）
+    const soundLevel = snd.level;
+    const windBoost = 1 + soundLevel * 4.4 + snd.high * 2.8 + this.acousticGust * 3.2 + seam * 1.1;
+    const globalBoost = ambientMist + seam * 0.82 + soundLevel * 0.44 + snd.bass * 0.24;
 
     for (const c of this.mistClouds) {
-      c.x += c.speed * windBoost * dt - (yawDelta * 0.0022 * c.depth);
-      if (c.x > 1.32) c.x -= 1.64;
-      if (c.x < -0.32) c.x += 1.64;
+      c.x += c.speed * windBoost * dt - yawDelta * 0.0022 * c.depth;
+      if (c.x > 1.34) c.x -= 1.68;
+      if (c.x < -0.34) c.x += 1.68;
 
-      const px = c.x * w + c.offsetX;
-      const py = (c.y + Math.sin(this.time * 0.35 + c.phase) * 0.012) * h + c.offsetY;
+      // 聲音低頻讓雲霧向上緩緩蒸騰翻湧，中頻讓雲帶產生柔和波浪起伏
+      const soundLift = -(snd.bass * 34 + this.acousticGust * 18) * c.depth;
+      const soundUndulate =
+        Math.sin(this.time * (0.45 + snd.mid * 2.6) + c.phase) * (0.012 + soundLevel * 0.034);
+      const soundSwirlX =
+        Math.cos(this.time * (0.6 + snd.high * 2.8) + c.phase * 1.3) *
+        (soundLevel * 22 + this.acousticGust * 16) *
+        c.depth;
+
+      const px = c.x * w + c.offsetX + soundSwirlX;
+      const py = (c.y + soundUndulate) * h + c.offsetY + soundLift;
 
       // 滑鼠／觸控揮動撥霧排斥
       for (const s of this.swirls) {
@@ -455,15 +597,70 @@ export class InkAtmosphere {
       c.offsetY *= Math.exp(-dt * 1.1);
       c.disperse = Math.max(0, c.disperse - dt * 0.38);
 
-      const alpha = clamp(c.alpha * globalBoost * (1 - c.disperse * 0.72), 0, 0.72);
+      const alpha = clamp(c.alpha * globalBoost * (1 - c.disperse * 0.72), 0, 0.8);
       if (alpha < 0.008) continue;
 
-      const drawW = w * c.scaleX * (1 + seam * 0.42);
-      const drawH = h * c.scaleY * (1 + seam * 0.35);
+      const scaleBreath = 1 + snd.bass * 0.52 + soundLevel * 0.22 + seam * 0.42;
+      const drawW = w * c.scaleX * scaleBreath;
+      const drawH = h * c.scaleY * (1 + snd.bass * 0.46 + seam * 0.35);
 
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.drawImage(this.cloudSprites[c.spriteIdx], px - drawW * 0.5, py - drawH * 0.5, drawW, drawH);
+      ctx.drawImage(
+        this.cloudSprites[c.spriteIdx],
+        px - drawW * 0.5,
+        py - drawH * 0.5,
+        drawW,
+        drawH
+      );
+      ctx.restore();
+    }
+
+    // 2. 聲捲流雲墨絲（隨聲音頻譜彎捲、舒展的寫意煙帶，讓聲音對煙霧的塑形一眼可見）
+    const ribbonEnergy = clamp(soundLevel * 1.15 + this.acousticGust * 0.35, 0, 1.3);
+    if (ribbonEnergy > 0.06) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const steps = 26;
+
+      for (const rb of this.smokeRibbons) {
+        rb.phase += dt * (rb.speed + ribbonEnergy * 2.1 + snd.mid * 1.4);
+        const y0 = h * rb.yBase - snd.bass * 26 * rb.depth;
+        const curlAmp = (10 + ribbonEnergy * 42 + snd.mid * 28) * rb.depth;
+        const thickness = (14 + snd.bass * 36 + ribbonEnergy * 18) * rb.depth;
+
+        const rCol = Math.round(lerp(Math.min(255, mr + 12), ir, rb.inkMix));
+        const gCol = Math.round(lerp(Math.min(255, mg + 12), ig, rb.inkMix));
+        const bCol = Math.round(lerp(Math.min(255, mb + 12), ib, rb.inkMix));
+        const ribbonAlpha = clamp((0.03 + ribbonEnergy * 0.22) * (0.7 + rb.depth * 0.35), 0, 0.32);
+
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const x = -w * 0.08 + u * w * 1.16;
+          const sBin = snd.spectrum
+            ? snd.spectrum[Math.floor(u * (snd.spectrum.length - 1))]
+            : ribbonEnergy * 0.5;
+          const y =
+            y0 +
+            Math.sin(u * Math.PI * 2.4 + rb.phase - this.waterScrollX * 0.004) *
+              curlAmp *
+              (0.5 + sBin * 0.9) +
+            Math.cos(u * Math.PI * 4.2 - rb.phase * 1.35) * (snd.high * 18 * rb.depth);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+
+        // 外層柔煙寬暈＋內層流絲
+        ctx.strokeStyle = `rgba(${rCol},${gCol},${bCol},${(ribbonAlpha * 0.45).toFixed(3)})`;
+        ctx.lineWidth = thickness * 1.85;
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(${rCol},${gCol},${bCol},${ribbonAlpha.toFixed(3)})`;
+        ctx.lineWidth = thickness * 0.65;
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }
