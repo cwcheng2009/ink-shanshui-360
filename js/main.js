@@ -3,6 +3,7 @@ import { SplatEngine } from './splatEngine.js';
 import { AudioEngine } from './audioEngine.js';
 import { InkAtmosphere, SEASONS } from './inkAtmosphere.js';
 import { InkFluidShader } from './inkFluidShader.js';
+import { KunPeng3D } from './kunPeng3D.js';
 import { clamp, normalizeCompassAngle, shortestAngleDelta } from './camera.js';
 
 const params = new URLSearchParams(location.search);
@@ -33,6 +34,7 @@ const MODE_LIMITS = {
 const stageWrap = document.getElementById('stage-wrap');
 const fluidCanvas = document.getElementById('fluid-canvas');
 const atmosphereCanvas = document.getElementById('atmosphere');
+const kunpengCanvas = document.getElementById('kunpeng-canvas');
 const gestureLayer = document.getElementById('gesture-layer');
 const splash = document.getElementById('splash');
 const splashProgressFill = document.getElementById('splash-progress-fill');
@@ -130,6 +132,7 @@ if (params.get('debug') === '1') {
 const audio = new AudioEngine('./assets/audio/bgm.m4a');
 const fluid = new InkFluidShader(fluidCanvas);
 const atmosphere = new InkAtmosphere(atmosphereCanvas);
+const kunpeng3D = new KunPeng3D(kunpengCanvas);
 
 let currentSeasonId = 'misty';
 let hasEntered = false;
@@ -671,6 +674,7 @@ window.addEventListener('resize', () => {
   engine.resize();
   fluid.resize();
   atmosphere.resize();
+  kunpeng3D.resize();
 });
 
 // ========================
@@ -820,6 +824,7 @@ function tick(now) {
       seasonCfg: SEASONS[currentSeasonId],
       oceanProgress: oceanP,
     });
+    const use3DKunPeng = kunpeng3D.isLoaded();
     atmosphere.updateAndDraw({
       dt,
       yaw: picked.yaw,
@@ -829,7 +834,14 @@ function tick(now) {
       sound: audioState,
       segmentCameras: engine.getVisibleSegmentCameras(),
       useFluidShader: fluid.ready,
+      use3DKunPeng,
       boatAnchor,
+    });
+    kunpeng3D.updateAndRender({
+      dt,
+      mythState: atmosphere.getMythState(),
+      oceanProgress: oceanP,
+      mistRgb: (SEASONS[currentSeasonId] || SEASONS.misty).mistRgb,
     });
   }
 

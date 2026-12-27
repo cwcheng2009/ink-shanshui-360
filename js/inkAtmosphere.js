@@ -357,6 +357,21 @@ export class InkAtmosphere {
     return this.myth.phase;
   }
 
+  getMythState() {
+    return {
+      enabled: this.creaturesEnabled,
+      phase: this.myth.phase,
+      t: this.myth.t,
+      x: this.myth.x,
+      y: this.myth.y,
+      dir: this.myth.dir,
+      facing: this.myth.facing,
+      depthZ: this.myth.depthZ,
+      pitch: this.myth.pitch,
+      swoopTimer: this.myth.swoopTimer,
+    };
+  }
+
   getOceanProgress() {
     return this.oceanProgress;
   }
@@ -590,6 +605,7 @@ export class InkAtmosphere {
     sound = null,
     segmentCameras = [],
     useFluidShader = false,
+    use3DKunPeng = false,
     boatAnchor = null,
   }) {
     this.time += dt;
@@ -664,10 +680,10 @@ export class InkAtmosphere {
       ctx.restore();
     }
 
-    // 3. 潛游巨鯤（水下悠游時繪製於水波之下，呈現水下厚重墨影）
+    // 3. 潛游巨鯤狀態更新（由真 3D 雕塑層繪製；若 3D 未就緒則退回 2D 備援）
     if (this.creaturesEnabled) {
       this._updateMyth(dt, yawDelta, snd.level);
-      if (this.myth.phase === 'kun' && this.oceanProgress < 0.35) {
+      if (!use3DKunPeng && this.myth.phase === 'kun' && this.oceanProgress < 0.35) {
         this._drawKun(ctx, w, h, false);
       }
     }
@@ -689,23 +705,26 @@ export class InkAtmosphere {
     // 6. 點擊水墨暈散與天際墨暈（極柔邊墨暈，搭配 GPU 立體液態水波環）
     this._drawRipplesAndBlooms(ctx, dt, yawDelta, useFluidShader);
 
-    // 7. 破水躍空巨鯤、180 顆水墨粒子幻化漩渦、遠空飛鳥與飛出大海之垂天大鵬
+    // 7. 破水飛墨、羽塵、海面翼影、遠空飛鳥與 2D 備援鯤鵬
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
     if (this.creaturesEnabled) {
-      if (this.myth.phase === 'breach') {
+      if (use3DKunPeng) {
+        // 真 3D 雕塑鯤鵬由 WebGL 層呈現；此處保留破水水霧、飄落桃紅墨羽與海面柔和翼影
+        this._drawPengAndSplashes(ctx, w, h, dt, true);
+      } else if (this.myth.phase === 'breach') {
         this._drawKun(ctx, w, h, true);
         this._drawSplashesOnly(ctx, dt);
       } else if (this.myth.phase === 'morph') {
         this._drawKun(ctx, w, h, true);
         this._drawMorphParticles(ctx, w, h, dt);
-        this._drawPengAndSplashes(ctx, w, h, dt);
+        this._drawPengAndSplashes(ctx, w, h, dt, false);
       } else if (
         this.myth.phase === 'soar_out' ||
         this.myth.phase === 'sea_voyage' ||
         this.myth.phase === 'return_shore'
       ) {
         this._drawMorphParticles(ctx, w, h, dt);
-        this._drawPengAndSplashes(ctx, w, h, dt);
+        this._drawPengAndSplashes(ctx, w, h, dt, false);
       }
     }
 
@@ -1845,7 +1864,7 @@ export class InkAtmosphere {
     ctx.restore();
   }
 
-  _drawPengAndSplashes(ctx, w, h, dt) {
+  _drawPengAndSplashes(ctx, w, h, dt, extrasOnly = false) {
     const m = this.myth;
     const [ir, ig, ib] = this.inkColor.map(Math.round);
     const [mr, mg, mb] = this.mistColor.map(Math.round);
@@ -1867,8 +1886,8 @@ export class InkAtmosphere {
       ctx.fill();
     }
 
-    // 3. 雲霧水墨氣流拖尾
-    if (m.trail.length > 2) {
+    // 3. 雲霧水墨氣流拖尾（僅用於 2D 備援模式，避免在 3D 大鵬身後留下灰色線帶）
+    if (!extrasOnly && m.trail.length > 2 && m.phase !== 'kun' && m.phase !== 'breach') {
       ctx.save();
       for (let i = 1; i < m.trail.length; i++) {
         const a = m.trail[i - 1];
@@ -1885,10 +1904,10 @@ export class InkAtmosphere {
       ctx.restore();
     }
 
-    // 4. 繪製手繪水墨大鵬本體（56 段細密羽翼流體振翅切片 + 3D 遠近透視 depthZ + 海面水墨翼影）
+    // 4. 繪製手繪水墨大鵬本體（若由真 3D 層繪製則僅繪製海面投影）
     const fadeIn = m.phase === 'morph' ? clamp((m.t - 0.95) / 0.92, 0, 1) : 1;
     const fadeOut = m.phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
-    const alpha = fadeIn * fadeOut;
+    const alpha = m.phase === 'kun' || m.phase === 'breach' ? 0 : fadeIn * fadeOut;
     if (alpha <= 0.01) return;
 
     const px = m.x * w;
@@ -1922,6 +1941,8 @@ export class InkAtmosphere {
       ctx.fill();
       ctx.restore();
     }
+
+    if (extrasOnly) return;
 
     if (pengImg && pengImg.complete && pengImg.naturalWidth > 0) {
       const flipX = -(Math.abs(m.facing) < 0.16 ? (m.facing >= 0 ? 0.16 : -0.16) : m.facing);
