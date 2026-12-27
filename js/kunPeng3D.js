@@ -87,74 +87,65 @@ const SCULPTED_VERT = /* glsl */ `
       n.x -= dSway * 0.35;
       n = normalize(n);
     } else {
-      // === 大鵬 (Peng) 3D 雙翼肩關節振翅、羽尖扭轉與飄帶尾羽流風 ===
+      // === 大鵬 (Peng) 乾淨無變形的 3D 展翅與尾羽流風 ===
+      // 頭、頸、鷹胸、爪子 (lw=0, rw=0, tw=0) 維持 100% 完整雕塑形體，絕不擠壓折疊！
       float lw = aAnim.x;    // 左翼（遠側翼）權重
-      float rw = aAnim.y;    // 右翼（近側主翼）權重
+      float rw = aAnim.y;    // 右翼（主翼，嚴格與尾羽分離）權重
       float tw = aAnim.z;    // 鳳尾飄帶權重
       float dist = aAnim.w;  // 距軀幹核心之歸一化翼展距離
 
-      float flex = pow(dist, 1.38);
-      // 翅膀由肩至羽尖帶有氣動相位延遲
-      float strokeL = sin(uFlapPhase - dist * 1.35 + 0.12);
-      float strokeR = sin(uFlapPhase - dist * 1.35);
-      float glideLift = 0.08 * (1.0 - uSwoop * 0.6);
+      float flex = pow(dist, 1.55);
+      // 由肩至羽尖帶有優雅氣動波浪延遲
+      float strokeL = sin(uFlapPhase - dist * 1.15 + 0.14);
+      float strokeR = sin(uFlapPhase - dist * 1.15);
 
-      // 軀幹隨每次下拍產生真實牛頓反作用力上下呼吸起伏
-      float bodyBob = sin(uFlapPhase + 0.65) * 0.032 * uFlapAmp;
+      // 軀幹隨雙翼下拍產生輕盈自然的上升起伏
+      float bodyBob = sin(uFlapPhase + 0.7) * 0.03 * uFlapAmp;
       p.y += bodyBob;
 
-      // 左翼 3D 關節繞肩樞紐 (-0.26, 0.08, -0.02) 做上下＋柔和前後掃掠＋羽尖扭轉
+      // 左翼：純淨繞真實左肩關節 (-0.52, 0.06) 做上下揮拍＋極柔和 3D 弧線
       if (lw > 0.001) {
-        vec3 pivotL = vec3(-0.26, 0.08, -0.02);
+        vec3 pivotL = vec3(-0.52, 0.06, 0.0);
         vec3 rel = p - pivotL;
-        float angZ = (-strokeL * 0.40 * uFlapAmp - glideLift) * flex;
-        float angY = (strokeL * 0.13 * uFlapAmp + uSwoop * 0.14) * flex;
-        float angX = (cos(uFlapPhase - dist * 1.2) * 0.12 * uFlapAmp) * flex;
+        float angZ = (-strokeL * 0.28 * uFlapAmp) * flex;
+        float angY = (strokeL * 0.06 * uFlapAmp + uSwoop * 0.06) * flex;
 
-        vec2 xy = rot2(angZ) * rel.xy;
-        rel.xy = xy;
-        vec2 xz = rot2(angY) * rel.xz;
-        rel.xz = xz;
-        vec2 yz = rot2(angX) * rel.yz;
-        rel.yz = yz;
+        rel.xy = rot2(angZ) * rel.xy;
+        rel.xz = rot2(angY) * rel.xz;
+        // 順著展翅弧度加上自然 3D 翼尖微捲
+        rel.z += strokeL * 0.07 * flex;
 
         p = mix(p, pivotL + rel, lw);
 
         vec3 nr = n;
         nr.xy = rot2(angZ) * nr.xy;
         nr.xz = rot2(angY) * nr.xz;
-        nr.yz = rot2(angX) * nr.yz;
         n = normalize(mix(n, nr, lw));
       }
 
-      // 右翼 3D 關節繞肩樞紐 (+0.04, 0.14, +0.02) 做宏偉 3D 振翅與弧形掠風
+      // 右翼：純淨繞真實右肩關節 (-0.04, 0.10) 做優雅宏偉的上下展翅揮拍
       if (rw > 0.001) {
-        vec3 pivotR = vec3(0.04, 0.14, 0.02);
+        vec3 pivotR = vec3(-0.04, 0.10, 0.0);
         vec3 rel = p - pivotR;
-        float angZ = (strokeR * 0.42 * uFlapAmp + glideLift) * flex;
-        float angY = (-strokeR * 0.14 * uFlapAmp - uSwoop * 0.14) * flex;
-        float angX = (cos(uFlapPhase - dist * 1.2) * 0.13 * uFlapAmp) * flex;
+        float angZ = (strokeR * 0.30 * uFlapAmp) * flex;
+        float angY = (-strokeR * 0.06 * uFlapAmp - uSwoop * 0.06) * flex;
 
-        vec2 xy = rot2(angZ) * rel.xy;
-        rel.xy = xy;
-        vec2 xz = rot2(angY) * rel.xz;
-        rel.xz = xz;
-        vec2 yz = rot2(angX) * rel.yz;
-        rel.yz = yz;
+        rel.xy = rot2(angZ) * rel.xy;
+        rel.xz = rot2(angY) * rel.xz;
+        rel.z += strokeR * 0.08 * flex;
 
         p = mix(p, pivotR + rel, rw);
 
         vec3 nr = n;
         nr.xy = rot2(angZ) * nr.xy;
         nr.xz = rot2(angY) * nr.xz;
-        nr.yz = rot2(angX) * nr.yz;
         n = normalize(mix(n, nr, rw));
       }
 
-      // 飄逸鳳尾長羽在 3D 空間隨高空海風波浪飄拂
+      // 飄逸鳳尾長羽順高空海風柔順波浪飄拂
       if (tw > 0.001) {
-        float w1 = sin(uTime * 3.1 - dist * 4.8) * 0.075 * tw;
-        float w2 = cos(uTime * 2.4 - dist * 3.6) * 0.095 * tw;
+        float w1 = sin(uTime * 2.8 - dist * 4.2) * 0.055 * tw;
+        float w2 = cos(uTime * 2.2 - dist * 3.2) * 0.055 * tw;
         p.y += w1;
         p.z += w2;
       }
@@ -583,24 +574,27 @@ export class KunPeng3D {
           a2 = finFar;
           a3 = tailW;
         } else {
-          // 大鵬解剖區域立體塑形：
-          const bodyDist = Math.hypot((u - 0.40) / 0.14, (v - 0.44) / 0.24);
+          // 大鵬解剖區域乾淨立體塑形（頭頸胸廓飽滿立體、雙翼與尾羽嚴格分區不互相拉扯）：
+          const bodyDist = Math.hypot((u - 0.39) / 0.15, (v - 0.42) / 0.26);
           const torsoCore = clamp(1 - bodyDist, 0, 1);
 
-          const tailW = smoothstep(0.44, 0.56, u) * smoothstep(0.52, 0.66, v);
-          const leftWingW = (1 - smoothstep(0.26, 0.38, u)) * (1 - tailW);
-          const rightWingW = smoothstep(0.42, 0.54, u) * (1 - tailW);
+          // 嚴格分離尾羽 (u > 0.47, v > 0.56)、左翼 (u < 0.33, v < 0.72)、右翼 (u > 0.47, v < 0.58)
+          const tailW = smoothstep(0.47, 0.59, u) * smoothstep(0.55, 0.68, v);
+          const leftWingW = (1 - smoothstep(0.24, 0.35, u)) * (1 - smoothstep(0.68, 0.80, v));
+          const rightWingW = smoothstep(0.47, 0.57, u) * (1 - smoothstep(0.52, 0.64, v));
 
-          const wingCamber = Math.sin(clamp(v * 1.45, 0, 1) * Math.PI) * 0.065;
-          const thickScale = lerp(0.065, 0.38, torsoCore * torsoCore) + (leftWingW + rightWingW) * wingCamber;
+          // 胸廓厚實圓潤、羽翼柔和氣動弧厚，確保任何角度都自然飽滿無擠壓折痕
+          const wingCamber = Math.sin(clamp(v * 1.45, 0, 1) * Math.PI) * 0.045;
+          const thickScale = lerp(0.055, 0.25, torsoCore * torsoCore) + (leftWingW + rightWingW) * wingCamber;
           halfThick = roundProfile * worldH * thickScale;
 
-          const spanDist = clamp(Math.abs(u - 0.41) / 0.58, 0, 1);
+          // 柔和自然的 3D 雙翼縱深弧度（±0.11，展現立體遠近層次而絕不造成側轉脫節）
+          const spanDist = clamp(Math.abs(u - 0.40) / 0.58, 0, 1);
           const wingArc = Math.pow(spanDist, 1.35);
           centerZ =
-            rightWingW * (0.30 * wingArc + 0.04) -
-            leftWingW * (0.32 * wingArc + 0.03) -
-            tailW * (0.24 * smoothstep(0.52, 0.92, u));
+            rightWingW * (0.11 * wingArc) -
+            leftWingW * (0.11 * wingArc) -
+            tailW * (0.09 * smoothstep(0.54, 0.92, u));
 
           a0 = leftWingW;
           a1 = rightWingW;
@@ -907,16 +901,15 @@ export class KunPeng3D {
     const lookZ = lerp(0.0, camZ - Math.cos(this.oceanLookYaw) * lookDist, oceanSmooth);
     this.camera.lookAt(lookX, lookY, lookZ);
 
-    // === 1. 計算巨鯤／大鵬 3D 空間軌跡 ===
+    // === 1. 計算巨鯤／大鵬 3D 空間軌跡與自然飛行朝向 ===
     const inOceanFlight = phase === 'soar_out' || phase === 'sea_voyage' || phase === 'return_shore';
     let targetX = 0;
     let targetY = 0;
     let targetZ = 0;
-    let desiredYaw = this.pose.yaw;
-    let forwardDive = 0;
+    let targetDir = m.dir >= 0 ? 1 : -1;
+    let headingOut = false;
 
     if (!inOceanFlight) {
-      // 水鄉階段（潛游、破水躍空、3D 墨粒幻化）：精準對齊原場景螢幕座標
       let wZ = -0.85;
       if (phase === 'breach') {
         const bp = clamp(m.t / 1.35, 0, 1);
@@ -928,62 +921,56 @@ export class KunPeng3D {
       targetX = wp.x;
       targetY = wp.y;
       targetZ = wp.z;
-      const hero34 = phase === 'kun' ? 0.36 : 0.40;
-      desiredYaw = m.dir > 0 ? Math.PI - hero34 : hero34;
+      targetDir = m.dir >= 0 ? 1 : -1;
     } else if (phase === 'soar_out') {
-      // 飛出山水・朝向大海振翅直奔海門！
+      // 飛出山水・大鵬昂首朝向正前方開闊大海優雅滑翔飛出！
       const p = clamp(m.t / 3.8, 0, 1);
       const ease = p * p * (3 - 2 * p);
-      targetX = lerp(this.pose.x, 1.4 * Math.sin(p * Math.PI), 0.12) + Math.sin(p * Math.PI) * 1.4;
-      targetY = lerp(1.3, 1.85, ease) + Math.sin(p * Math.PI) * 0.65;
-      // 真實沿 -Z 方向朝開闊北冥大海飛出！
-      targetZ = lerp(0.7, -11.5, ease);
-      desiredYaw = Math.PI - 0.56; // 3/4 朝向遠方海洋方向昂揚振翅
-      forwardDive = 0.28;
+      targetX = lerp(-1.5, 2.2, ease);
+      targetY = lerp(1.1, 1.55, ease) + Math.sin(p * Math.PI) * 0.55;
+      targetZ = lerp(0.5, -10.5, ease);
+      targetDir = 1; // 鳥首朝右前方大海飛出
+      headingOut = true;
     } else if (phase === 'sea_voyage') {
-      // 北冥滄海自由 3D 遠航：大鵬朝向海洋穿梭於海門與外海列島之間，遠掠天際近擊滄浪！
+      // 北冥滄海寬闊優雅的 3D 滑翔巡航：大鵬始終「鳥首在前、尾羽在後」自然朝海洋遠飛盤旋！
       if (m.swoopTimer > 0) {
         const sp = 1 - m.swoopTimer / 2.6;
         const dive = Math.sin(sp * Math.PI);
-        targetX = lerp(0.0, (m.swoopTargetX - 0.5) * 11.0, 0.85);
-        targetY = lerp(2.2, -1.15, dive);
-        targetZ = lerp(-10.5, -5.8, dive);
-        forwardDive = 0.32 * dive;
+        targetX = lerp(0.0, (m.swoopTargetX - 0.5) * 10.0, 0.82);
+        targetY = lerp(1.9, -0.85, dive);
+        targetZ = lerp(-10.5, -6.2, dive);
+        targetDir = targetX >= this.pose.x - 0.15 ? 1 : -1;
         if (dive > 0.72 && this.skimCooldown <= 0) {
           this.oceanWorld.addRipple(this.pose.x, this.pose.z, 1.55);
           this.skimCooldown = 0.28;
         }
       } else {
-        const orbit = m.t * (0.44 + soundLevel * 0.14);
-        // 寬闊立體 3D 海洋巡航軌道（x ∈ [-6.5, +6.5], z ∈ [-17.5, -4.5]，正中央海門大開直奔大海！）
-        targetX = Math.sin(orbit) * 6.4;
-        const outPhase = Math.cos(orbit * 0.68); // -1 = 飛向遠海深處, +1 = 掠過近海浪尖
-        targetZ = lerp(-17.8, -5.2, outPhase * 0.5 + 0.5);
-        targetY = lerp(2.9, -0.35, outPhase * 0.5 + 0.5) + Math.sin(orbit * 1.6) * 0.45;
+        // 寬緩優美的 3D 大洋環流（每半圈平滑航行約 9 秒，絕不頻繁急轉！）
+        const orbit = m.t * (0.34 + soundLevel * 0.10);
+        targetX = Math.sin(orbit) * 6.2;
+        const outWave = Math.cos(orbit * 0.5); // 緩慢進出遠海與近海
+        targetZ = lerp(-16.5, -6.4, outWave * 0.5 + 0.5);
+        targetY = lerp(2.35, 0.15, outWave * 0.5 + 0.5) + Math.sin(orbit * 1.4) * 0.35;
 
-        // 低飛掠海時自動於 3D 海面激起實時水擊波環
-        if (targetY < 0.35 && this.skimCooldown <= 0) {
+        // 依軌道導數精準決定航向（cos(orbit) >= 0 向右飛，鳥首朝右；< 0 向左飛，鳥首朝左）
+        targetDir = Math.cos(orbit) >= 0 ? 1 : -1;
+        headingOut = Math.sin(orbit * 0.5) > 0;
+
+        if (targetY < 0.65 && this.skimCooldown <= 0) {
           this.oceanWorld.addRipple(this.pose.x, this.pose.z, 1.15);
-          this.skimCooldown = 0.55;
+          this.skimCooldown = 0.65;
         }
       }
-      const movingRight = targetX - this.pose.x >= -0.02;
-      const headingOut = targetZ - this.pose.z < 0;
-      // 朝向海洋飛出時呈現 3/4 朝外遠飛姿態，同時保有壯麗雙翼構圖
-      const oceanAng = headingOut ? 0.58 : 0.38;
-      desiredYaw = movingRight ? Math.PI - oceanAng : oceanAng;
-      forwardDive = headingOut ? 0.32 : 0.14;
     } else if (phase === 'return_shore') {
-      // 歸岸入畫：大鵬朝左側原始水鄉岬角方向折返
+      // 歸岸入畫：鳥首朝向左岸原始水鄉岬角優雅飛返
       const p = clamp(m.t / 2.6, 0, 1);
-      targetX = lerp(this.pose.x, -4.5, p * 0.12);
-      targetY = lerp(this.pose.y, 2.2, p * 0.12);
-      targetZ = lerp(this.pose.z, -14.0, p * 0.12);
-      desiredYaw = 0.46;
-      forwardDive = 0.18;
+      targetX = lerp(this.pose.x, -5.5, p * 0.10);
+      targetY = lerp(this.pose.y, 2.0, p * 0.10);
+      targetZ = lerp(this.pose.z, -14.0, p * 0.10);
+      targetDir = -1;
     }
 
-    const follow = 1 - Math.exp(-dt * (inOceanFlight ? 3.8 : 9.5));
+    const follow = 1 - Math.exp(-dt * (inOceanFlight ? 3.2 : 9.5));
     this.pose.prevX = this.pose.x;
     this.pose.prevY = this.pose.y;
     this.pose.prevZ = this.pose.z;
@@ -991,30 +978,38 @@ export class KunPeng3D {
     this.pose.y += (targetY - this.pose.y) * follow;
     this.pose.z += (targetZ - this.pose.z) * follow;
 
+    // 乾淨自然的 3D 英雄式 3/4 朝向角（±16° 微側展現 3D 體積，絕不歪斜或停留於 90° 變形側角！）
+    // 註：原畫頭朝左 (-X)，故 yaw = 0 朝左、yaw = Math.PI 朝右
+    const heroYawOff = phase === 'kun' ? 0.24 : headingOut ? 0.30 : 0.22;
+    const desiredYaw = targetDir > 0 ? Math.PI - heroYawOff : heroYawOff;
+
     let dYaw = desiredYaw - this.pose.yaw;
     while (dYaw > Math.PI) dYaw -= Math.PI * 2;
     while (dYaw < -Math.PI) dYaw += Math.PI * 2;
 
-    // 接近 90° 側面瞬間加速流暢壓坡轉身，讓大鵬始終展露壯闊 3D 雙翼而絕不停留於扁平正側視角
-    const edgeNear = Math.exp(-Math.pow(this.pose.yaw - Math.PI * 0.5, 2) * 10.0);
-    const yawRate = (phase === 'kun' ? 3.2 : 2.65) * (1.0 + edgeNear * 3.8);
+    // 轉向通過 90° 瞬間俐落壓坡翻身（約 0.25s 滑過），確保 98% 時間都呈現完整優美的展翅神態！
+    const inMidTurn = Math.abs(Math.cos(this.pose.yaw)) < 0.55;
+    const yawRate = phase === 'kun' ? 3.4 : inMidTurn ? 11.5 : 4.2;
     this.pose.yaw += dYaw * (1 - Math.exp(-dt * yawRate));
 
     const vy = (this.pose.y - this.pose.prevY) / Math.max(0.008, dt);
     const vx = (this.pose.x - this.pose.prevX) / Math.max(0.008, dt);
+
+    // 俯仰與側傾嚴格對齊實際飛行軌跡：
+    // 本地座標頭朝 -X，故本地 rotation.z < 0 為「抬頭爬升」、> 0 為「低頭俯衝」（無論朝左朝右皆一致！）
     const targetBank =
       phase === 'kun'
-        ? Math.sin(this.time * 1.4) * 0.14
-        : clamp(-dYaw * 0.36 + Math.sin(this.time * 1.1) * 0.10, -0.46, 0.46);
+        ? Math.sin(this.time * 1.4) * 0.12
+        : clamp(Math.sin(this.time * 1.1) * 0.06 + (headingOut ? 0.08 : 0.02), -0.18, 0.20);
     const targetPitch =
       phase === 'breach'
         ? clamp(m.pitch * 0.78, -0.68, 0.35)
         : phase === 'kun'
           ? clamp(m.pitch * 0.45, -0.18, 0.18)
-          : clamp(-vy * 0.08 + forwardDive * 0.40 + edgeNear * 0.32, -0.28, 0.46);
+          : clamp(-vy * 0.075 + (m.swoopTimer > 0 ? 0.18 : 0.04), -0.20, 0.24);
 
-    this.pose.roll += (targetBank - this.pose.roll) * (1 - Math.exp(-dt * 4.2));
-    this.pose.pitch += (targetPitch - this.pose.pitch) * (1 - Math.exp(-dt * 4.8));
+    this.pose.roll += (targetBank - this.pose.roll) * (1 - Math.exp(-dt * 4.5));
+    this.pose.pitch += (targetPitch - this.pose.pitch) * (1 - Math.exp(-dt * 5.0));
 
     // === 2. 更新 3D 雕塑巨鯤 ===
     const showKun =
@@ -1031,7 +1026,7 @@ export class KunPeng3D {
 
       this.kunGroup.position.set(this.pose.x, this.pose.y, this.pose.z);
       this.kunGroup.scale.setScalar(kunScale);
-      const breachRoll = phase === 'breach' ? Math.sin(clamp(m.t / 1.35, 0, 1) * Math.PI) * 0.38 : 0;
+      const breachRoll = phase === 'breach' ? Math.sin(clamp(m.t / 1.35, 0, 1) * Math.PI) * 0.34 : 0;
       this.kunGroup.rotation.order = 'YXZ';
       this.kunGroup.rotation.set(
         this.pose.roll * 0.55 + breachRoll,
@@ -1066,26 +1061,29 @@ export class KunPeng3D {
       const fadeIn = phase === 'morph' ? clamp((m.t - 0.85) / 0.98, 0, 1) : 1;
       const fadeOut = phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
       const pengAlpha = fadeIn * fadeOut;
-      // 在真實 3D 空間中，距離本身即產生自然透視遠小近大，因此保持宏偉真實尺寸（翼展約 4.8 單位）
-      const pengScale = inOceanFlight ? 1.52 * (0.9 + fadeIn * 0.1) : 0.92 + fadeIn * 0.12;
+      const pengScale = inOceanFlight ? 1.56 * (0.9 + fadeIn * 0.1) : 0.92 + fadeIn * 0.12;
 
       this.pengGroup.position.set(this.pose.x, this.pose.y, this.pose.z);
       this.pengGroup.scale.setScalar(pengScale);
       this.pengWorldPos.set(this.pose.x, this.pose.y, this.pose.z);
       pengShadowStr = pengAlpha * clamp(1.15 - (this.pose.y - this.oceanWorld.waterY) / 9.5, 0.15, 1.0);
 
+      // 關鍵姿態修正：
+      // - rotation.y = yaw（0 朝左，PI 朝右，保持英雄式 3/4 展翼角）
+      // - rotation.x = 輕微前傾 6°~11°（呈現鳥背與海天立體感，絕不倒扣或前翻！）
+      // - rotation.z = pose.pitch（爬升昂首、俯衝朝海，鳥首永遠自然對齊前進方向！）
       this.pengGroup.rotation.order = 'YXZ';
-      const pitchTilt = (inOceanFlight ? 0.26 + forwardDive * 0.35 : 0.24) + this.pose.pitch * 0.48;
-      const bankRoll = this.pose.roll + clamp(vx * 0.035, -0.24, 0.24);
-      this.pengGroup.rotation.set(pitchTilt, this.pose.yaw, bankRoll);
+      const gentleForward = inOceanFlight ? 0.12 + this.pose.roll * 0.35 : 0.08;
+      const glidePitchZ = this.pose.pitch + clamp(-Math.abs(vx) * 0.012, -0.06, 0.06);
+      this.pengGroup.rotation.set(gentleForward, this.pose.yaw, glidePitchZ);
 
-      const flapSpeed = m.swoopTimer > 0 ? 4.2 : 2.95;
+      const flapSpeed = m.swoopTimer > 0 ? 4.0 : 2.85;
       const swoopNorm = clamp(m.swoopTimer / 2.2, 0, 1);
 
       for (const mat of this.pengMaterials) {
         mat.uniforms.uTime.value = this.time;
         mat.uniforms.uFlapPhase.value = this.time * flapSpeed;
-        mat.uniforms.uFlapAmp.value = m.swoopTimer > 0 ? 1.22 : 1.0;
+        mat.uniforms.uFlapAmp.value = m.swoopTimer > 0 ? 1.18 : 1.0;
         mat.uniforms.uSwoop.value = swoopNorm;
         mat.uniforms.uOpacity.value = pengAlpha;
         mat.uniforms.uSubmerged.value = 0.0;
