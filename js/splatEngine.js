@@ -41,21 +41,6 @@ const REAL_BOAT_SPECS = [
     speed: 0.25,
     dir: 1,
   },
-  {
-    id: 'boatOpening',
-    file: 'boat_a.ply',
-    // 以原始場景取出的真實 3D 漁船置入開場 seg 3（煙波渡口 -250°）右側開闊江面（完全避開前景礁石）
-    segments: [3],
-    basePos: [-0.48, -0.7, -8.41],
-    axis: [-0.34, 0, -0.94],
-    crossAxis: [-0.94, 0, 0.34],
-    range: [-0.55, 1.05],
-    startS: 0.15,
-    baseYaw: 1.36,
-    scale: 0.78,
-    speed: 0.24,
-    dir: -1,
-  },
 ];
 
 export class SplatEngine {
