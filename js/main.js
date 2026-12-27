@@ -58,6 +58,7 @@ const brandSeason = document.getElementById('brand-season');
 const seasonPopover = document.getElementById('season-popover');
 const seasonOpts = [...document.querySelectorAll('.season-opt')];
 const btnKunpeng = document.getElementById('btn-kunpeng');
+const btnReturnShore = document.getElementById('btn-return-shore');
 const btnParticles = document.getElementById('btn-particles');
 const btnMic = document.getElementById('btn-mic');
 const micMeter = document.getElementById('mic-meter');
@@ -72,7 +73,7 @@ const calligraphyCols = document.getElementById('calligraphy-cols');
 const toastEl = document.getElementById('toast');
 const debugBar = document.getElementById('debug-bar');
 
-// 莊子《逍遙遊》原文書法題跋：依 360° 四景與鯤鵬蛻變四階段動態揮毫
+// 莊子《逍遙遊》原文書法題跋：依 360° 四景與鯤鵬飛出大海動態揮毫
 const ZHUANGZI_LANDMARK_VERSES = {
   '-250': ['北冥有魚，其名為鯤', '鯤之大，不知其幾千里也'],
   '-117': ['水之積也不厚', '則其負大舟也無力'],
@@ -83,7 +84,9 @@ const ZHUANGZI_LANDMARK_VERSES = {
 const ZHUANGZI_MYTH_VERSES = {
   breach: ['北冥有魚，其名為鯤', '化而為鳥，其名為鵬'],
   morph: ['怒而飛', '其翼若垂天之雲'],
-  peng: ['水擊三千里', '摶扶搖而上者九萬里'],
+  soar_out: ['水擊三千里', '摶扶搖而上者九萬里'],
+  sea_voyage: ['海運則將徙於南冥', '南冥者，天池也'],
+  return_shore: ['去以六月息者也', '復返煙雨水鄉'],
 };
 
 let activeCalligraphyKey = '';
@@ -411,7 +414,11 @@ function handlePointerEnd(e) {
       atmosphere.handleTap(e.clientX, e.clientY);
       if (e.clientY > window.innerHeight * 0.48) {
         fluid.addLiquidRipple(e.clientX, e.clientY, 1.25);
-        engine.guideBoatAtScreen(e.clientX, e.clientY);
+        if (atmosphere.isInOceanRealm()) {
+          atmosphere.summonKunPeng(e.clientX / Math.max(1, window.innerWidth));
+        } else {
+          engine.guideBoatAtScreen(e.clientX, e.clientY);
+        }
       }
       dismissHint();
     }
@@ -533,7 +540,14 @@ window.addEventListener('keydown', (e) => {
     showToast(muted ? '配樂已靜音' : '配樂已恢復');
   } else if (lower === 'k') {
     const res = atmosphere.summonKunPeng();
-    showToast(res === 'transform' ? '北冥有魚，化而為鵬' : '遠岫飛鴻・乘風而起');
+    showToast(
+      res === 'transform'
+        ? '北冥有魚，化而為鵬・飛出山水直入滄海'
+        : res === 'swoop'
+          ? '水擊三千里・大鵬掠海而起'
+          : '遠岫飛鴻・乘風而起',
+      3800
+    );
   } else if (lower === 'p') {
     setParticleFloatMode(!particleFloat);
   } else if (lower === 'h') {
@@ -589,7 +603,20 @@ seasonOpts.forEach((btn) => {
 
 btnKunpeng.addEventListener('click', () => {
   const res = atmosphere.summonKunPeng();
-  showToast(res === 'transform' ? '北冥有魚，化而為鵬' : '遠岫飛鴻・乘風而起');
+  showToast(
+    res === 'transform'
+      ? '北冥有魚，化而為鵬・飛出山水直入滄海'
+      : res === 'swoop'
+        ? '水擊三千里・大鵬掠海而起'
+        : '遠岫飛鴻・乘風而起',
+    3800
+  );
+});
+
+btnReturnShore.addEventListener('click', () => {
+  if (atmosphere.returnFromOcean()) {
+    showToast('自北冥滄海歸返煙雨水鄉');
+  }
 });
 
 btnParticles.addEventListener('click', () => {
@@ -616,6 +643,7 @@ btnMic.addEventListener('click', async () => {
 btnReset.addEventListener('click', () => {
   setAutoRoam(false, true);
   if (freeWalk) setFreeWalk(false, true);
+  if (atmosphere.isInOceanRealm()) atmosphere.returnFromOcean();
   const delta = shortestAngleDelta(goalYaw, INITIAL_YAW);
   goalYaw += delta;
   goalPitch = 0;
@@ -740,8 +768,21 @@ function tick(now) {
     : 0;
   const micPushBreath = audioState.micActive ? audioState.intensity * 0.025 : 0;
 
+  const oceanP = atmosphere.getOceanProgress();
   const renderPitch = clamp(pitch + micPitchBreath, -lim.pitch, lim.pitch);
   const renderPush = clamp(push + micPushBreath, lim.pushMin, lim.pushMax);
+
+  // 出海遠眺時僅以純 GPU 合成 transform 將 3D 山水柔順遠退至海天遠岸（不觸發 24 萬點雲重排，外緣由 WebGL 流體層無縫羽化）
+  if (oceanP > 0.004) {
+    const sc = 1 - oceanP * 0.36;
+    const ty = -oceanP * 11.5;
+    stageWrap.style.transform = `translate3d(0, ${ty.toFixed(2)}%, 0) scale(${sc.toFixed(4)})`;
+  } else if (stageWrap.style.transform) {
+    stageWrap.style.transform = '';
+  }
+
+  btnReturnShore.classList.toggle('visible', oceanP > 0.35);
+  btnKunpeng.classList.toggle('active', atmosphere.isInOceanRealm());
 
   // 畫卷模式結合溫柔光學變焦強化「走近／遠眺」體感；自由入景則以真實 3D 位移為主保持廣角沉浸
   const zoomMul = freeWalk
@@ -757,14 +798,18 @@ function tick(now) {
     sound: audioState,
   });
 
-  // 8. 繪製 WebGL GPU 流體真煙＋立體液態水波，再疊加精細水墨筆觸（飛瀑、行舟、鯤鵬、浮粒）
+  // 8. 繪製 WebGL GPU 流體真煙＋立體液態水波＋延伸北冥滄海，再疊加精細水墨筆觸（飛瀑、行舟水波、鯤鵬、聲擾微粒）
   if (hasEntered) {
     if (params.get('soundtest') === '1' && !audio._testPulse) {
       audio.injectTestSound(0.82, 300000);
     }
-    const boatAnchor = engine.getVisibleBoatScreenAnchor();
+    const boatAnchor = oceanP < 0.5 ? engine.getVisibleBoatScreenAnchor() : null;
     if (boatAnchor?.oarDipPulse && boatAnchor.x > 0 && boatAnchor.x < window.innerWidth) {
       fluid.addLiquidRipple(boatAnchor.x, boatAnchor.y + 4, 0.58 * boatAnchor.depthScale);
+    }
+    const seaSkim = atmosphere.consumeSeaSkimEvent();
+    if (seaSkim) {
+      fluid.addLiquidRipple(seaSkim.x, seaSkim.y, seaSkim.strength);
     }
     fluid.updateAndRender({
       dt,
@@ -773,6 +818,7 @@ function tick(now) {
       pendingSegment: picked.pendingSegment,
       sound: audioState,
       seasonCfg: SEASONS[currentSeasonId],
+      oceanProgress: oceanP,
     });
     atmosphere.updateAndDraw({
       dt,

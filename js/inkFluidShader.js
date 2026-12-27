@@ -18,6 +18,7 @@ uniform float uTime;
 uniform float uYawScroll;
 uniform float uSeamMist;
 uniform float uAmbientMist;
+uniform float uOcean;
 
 uniform vec3 uMistColor;
 uniform vec3 uInkColor;
@@ -119,24 +120,27 @@ void main() {
   float alpha = 0.0;
 
   // ==========================================================
-  // A. 透視 3D 液態水波紋理（畫面下半湖面；僅受麥克風聲音擾動，無聲時平靜如鏡）
+  // A. 透視 3D 液態水波紋理（平時為水鄉湖面，出海時延展為無垠北冥滄海）
   // ==========================================================
-  float waterMask = smoothstep(0.545, 0.635, suv.y);
+  float oceanP = clamp(uOcean, 0.0, 1.0);
+  float horizonY = mix(0.545, 0.455, oceanP);
+  float waterMask = smoothstep(horizonY - 0.012, horizonY + mix(0.09, 0.045, oceanP), suv.y);
+
   if (waterMask > 0.002) {
-    float wy = max(0.015, suv.y - 0.525);
-    float perspZ = 0.44 / wy; // 遠岸密、近岸寬的真實透視水面深度
-    vec2 wp = vec2((suv.x - 0.5) * aspect * perspZ - uYawScroll * 2.6, perspZ * 1.12);
+    float wy = max(0.015, suv.y - (horizonY - 0.02));
+    float perspZ = mix(0.44, 0.62, oceanP) / wy; // 遠海密、近海闊的真實 3D 透視海面深度
+    vec2 wp = vec2((suv.x - 0.5) * aspect * perspZ - uYawScroll * mix(2.6, 3.2, oceanP), perspZ * 1.12);
 
     float sndEnergy = clamp(uSoundLevel * 1.35 + uGust * 0.42, 0.0, 1.65);
-    float tw = uTime * (0.68 + sndEnergy * 0.95);
+    float tw = uTime * (0.68 + sndEnergy * 0.95 + oceanP * 0.35);
 
     // 計算高度場與空間梯度（法線偏移）
     vec2 eps = vec2(0.06, 0.0);
-    float h0 = waterHeight(wp, tw, sndEnergy);
-    float hx = waterHeight(wp + eps.xy, tw, sndEnergy);
-    float hz = waterHeight(wp + eps.yx, tw, sndEnergy);
+    float h0 = waterHeight(wp, tw, sndEnergy + oceanP * 0.55);
+    float hx = waterHeight(wp + eps.xy, tw, sndEnergy + oceanP * 0.55);
+    float hz = waterHeight(wp + eps.yx, tw, sndEnergy + oceanP * 0.55);
 
-    // 疊加點擊／麥克風聲波激發的物理擴散液態波環
+    // 疊加點擊／麥克風聲波／大鵬掠海激發的物理擴散液態波環
     float ripGradX = 0.0;
     float ripGradY = 0.0;
     for (int i = 0; i < 6; i++) {
@@ -144,8 +148,7 @@ void main() {
       if (rp.w > 0.01) {
         vec2 dv = suv - rp.xy;
         dv.x *= aspect;
-        // 湖面透視壓扁比例
-        dv.y *= 2.85;
+        dv.y *= mix(2.85, 3.25, oceanP);
         float dist = length(dv);
         float radius = rp.z * 0.24;
         float ringEnv = exp(-pow((dist - radius) * 14.0, 2.0)) * exp(-rp.z * 0.72) * rp.w;
@@ -159,15 +162,12 @@ void main() {
     float gx = (hx - h0) * 2.0 + ripGradX;
     float gz = (hz - h0) * 2.35 + ripGradY;
 
-    // 遠近衰減：無聲時僅保微弱湖面波光，麥克風發聲時湧現鮮明立體水紋
-    float nearWeight = smoothstep(0.55, 0.92, suv.y);
+    float nearWeight = smoothstep(horizonY, 0.96, suv.y);
     float activeVis = (0.1 + sndEnergy * 0.98) * waterMask;
 
-    // 碎波波峰宣白水光（有機斑駁亮點，絕非連續直條）
     float patchMod = fbm3(wp * 0.65 + vec2(tw * 0.15, -tw * 0.12));
     float crestLight = smoothstep(0.16, 0.68, gz * 0.85 + gx * 0.42) * (0.45 + patchMod * 0.85);
     float sparkle = pow(clamp(gz * 0.95 + gx * 0.35, 0.0, 1.0), 2.4) * (0.3 + uHigh * 1.15);
-    // 波谷淡墨暗紋（勾勒出水的液態厚度與流動感）
     float troughInk = smoothstep(0.14, 0.66, -gz * 0.82 - gx * 0.38) * (0.45 + (1.0 - patchMod) * 0.75);
 
     vec3 lightCol = min(vec3(1.0), uMistColor + vec3(0.09));
@@ -176,21 +176,65 @@ void main() {
     float lightAlpha = (crestLight * 0.28 + sparkle * 0.3) * activeVis * (0.55 + nearWeight * 0.55);
     float inkAlpha = troughInk * 0.24 * activeVis * (0.45 + nearWeight * 0.6);
 
-    // 預乘混合水光與墨谷
     float wTotalA = clamp(lightAlpha + inkAlpha, 0.0, 0.58);
     vec3 wCol = (lightCol * lightAlpha + inkCol * inkAlpha) / max(0.0001, lightAlpha + inkAlpha);
+
+    // ----------------------------------------------------------
+    // A2. 延伸北冥滄海（uOcean > 0 時無縫展開萬頃水墨翻湧海面，遠眺飄浮於海天之際的 3D 高斯山水島）
+    // ----------------------------------------------------------
+    if (oceanP > 0.005) {
+      // 有機域扭曲的立體水墨海湧（多向斜交湧浪＋流體翻捲，絕無水平直條感）
+      vec2 owp = vec2((suv.x - 0.5) * aspect * perspZ * 0.78 - uYawScroll * 2.2, perspZ * 0.92);
+      vec2 oWarp = vec2(
+        fbm3(owp * 0.42 + vec2(uTime * 0.16, -uTime * 0.22)),
+        fbm3(owp * 0.42 + vec2(-uTime * 0.14, uTime * 0.19) + 5.3)
+      );
+      float seaTurb = fbm4(owp * 0.88 + oWarp * 1.45 + vec2(uTime * 0.12, -uTime * 0.48));
+      float diag1 = sin(dot(owp + oWarp * 0.85, vec2(0.95, 1.55)) - uTime * 1.15);
+      float diag2 = sin(dot(owp - oWarp * 0.72, vec2(-1.15, 1.35)) - uTime * 1.42 + 2.1);
+      float swell = ((seaTurb - 0.5) * 1.65 + (diag1 * 0.45 + diag2 * 0.38)) * (0.72 + sndEnergy * 0.55);
+
+      // 層次豐富的水墨青黛海色：遠海宣白空濛 → 中海淡青煙波 → 近海深黛沉靜
+      vec3 seaFar = mix(uMistColor, vec3(0.86, 0.88, 0.88), 0.55);
+      vec3 seaMid = mix(uMistColor * 0.76, vec3(0.54, 0.62, 0.66), 0.58);
+      vec3 seaNear = mix(uInkColor * 1.38, vec3(0.29, 0.36, 0.41), 0.65);
+      vec3 seaBase = mix(seaFar, seaMid, smoothstep(0.0, 0.46, nearWeight));
+      seaBase = mix(seaBase, seaNear, smoothstep(0.32, 1.0, nearWeight));
+
+      // 遠山倒影（於中央遠山島正下方海面形成隨海湧碎裂的淡墨影韻）
+      float islandSpan = exp(-pow((suv.x - 0.5) * 3.4, 2.0));
+      float reflBand = smoothstep(0.02, 0.14, nearWeight) * (1.0 - smoothstep(0.24, 0.58, nearWeight));
+      float reflBreak = smoothstep(0.25, 0.78, seaTurb);
+      seaBase = mix(seaBase, uInkColor * 1.12, islandSpan * reflBand * reflBreak * 0.25);
+
+      // 有機水墨海湧陰影（墨青波谷）與宣白碎浪浪花（銀白飛沫）
+      float waveCrest = smoothstep(0.18, 0.78, swell + gz * 0.42) * (0.45 + patchMod * 0.75);
+      float waveFoam = smoothstep(0.54, 0.94, swell + seaTurb * 0.45 + sndEnergy * 0.25) * (0.38 + nearWeight * 0.62);
+      float waveTrough = smoothstep(0.16, 0.74, -swell - gz * 0.35) * (0.5 + (1.0 - patchMod) * 0.65);
+
+      vec3 seaCol = mix(seaBase, uInkColor * 0.82, waveTrough * 0.38 * (0.42 + nearWeight * 0.58));
+      seaCol = mix(seaCol, lightCol, (waveCrest * 0.3 + waveFoam * 0.52) * (0.38 + nearWeight * 0.62));
+
+      // 海面點擊與麥克風水波亮紋
+      float ripSpark = clamp(abs(ripGradX) + abs(ripGradY), 0.0, 1.0);
+      seaCol = mix(seaCol, lightCol, ripSpark * 0.48);
+
+      // 海天交界處迅速但柔順地接管湖底，徹底吞沒遠山島底緣零硬邊
+      float oceanAlpha = smoothstep(horizonY - 0.012, horizonY + 0.048, suv.y) * oceanP;
+      float combinedA = clamp(oceanAlpha + wTotalA * (1.0 - oceanAlpha), 0.0, 0.99);
+      wCol = (seaCol * oceanAlpha + wCol * wTotalA * (1.0 - oceanAlpha)) / max(0.0001, combinedA);
+      wTotalA = combinedA;
+    }
 
     col = wCol;
     alpha = wTotalA;
   }
 
   // ==========================================================
-  // B. 真煙流體變化的水墨煙嵐（雙層 Domain-Warped Curl FBM；僅受麥克風聲音捲動）
+  // B. 真煙流體變化的水墨煙嵐（雙層 Domain-Warped Curl FBM；出海時延伸成「垂天之雲」與海霧）
   // ==========================================================
-  // 座標隨 360° yaw 產生視差，並讓煙氣緩緩向上蒸騰流動
   vec2 sp = vec2(suv.x * aspect * 1.42 - uYawScroll * 0.72, suv.y * 1.55);
 
-  // 滑鼠／手指揮動時，直接扭轉流體座標造成真實撥煙漩渦
   vec2 toPtr = suv - uPointer;
   toPtr.x *= aspect;
   float ptrDist2 = dot(toPtr, toPtr);
@@ -198,50 +242,64 @@ void main() {
   sp -= uPointerVel * ptrInf * 0.65;
   sp += vec2(-toPtr.y, toPtr.x) * ptrInf * 0.55;
 
-  float tSmoke = uTime * (0.12 + uSoundLevel * 0.36 + uGust * 0.18);
-  // 第一層流場 q：塑造煙霧大股蜿蜒走勢
+  float tSmoke = uTime * (0.12 + uSoundLevel * 0.36 + uGust * 0.18 + oceanP * 0.08);
   vec2 q = vec2(
     fbm4(sp + vec2(tSmoke * 0.45, tSmoke * 0.32)),
     fbm4(sp + vec2(5.2 - tSmoke * 0.28, 1.3 + tSmoke * 0.56))
   );
 
-  // 第二層流場 r：由麥克風中／高頻加強捲曲度，吹氣或說話時煙縷劇烈翻湧盤旋
   float curlGain = 1.42 + uMid * 1.7 + uHigh * 1.2 + uGust * 1.1;
   vec2 r = vec2(
     fbm4(sp + curlGain * q + vec2(1.7 + tSmoke * 0.36, 9.2 + tSmoke * 0.68)),
     fbm4(sp + curlGain * q + vec2(8.3 - tSmoke * 0.31, 2.8 + tSmoke * 0.78))
   );
 
-  // 最終煙霧密度場 f：隨低頻向上蒸騰翻湧
   float riseSpeed = tSmoke * (0.52 + uBass * 1.45);
   float f = fbm4(sp + (1.35 + uBass * 1.35) * r + vec2(0.0, riseSpeed));
 
-  // 雕塑出有絲縷感、邊緣如真煙羽化消散的密度曲線（高對比纖細煙絲＋柔厚雲團）
   float smokeCore = smoothstep(0.36, 0.82, f);
   float smokeWisps = smoothstep(0.46, 0.86, length(r) * 0.72 + f * 0.38);
   float smokeDensity = mix(smokeCore, smokeWisps, 0.45 + uHigh * 0.4);
 
-  // 撥煙處讓煙霧真實散開露出後方山水
   smokeDensity *= (1.0 - ptrInf * 0.72);
 
-  // 垂直空間遮罩：山腰峽谷與水際間煙霧最豐富，高空與近岸自然羽化；遇 360° 段落交界時自然漲滿遮縫
   float valleyBand = smoothstep(0.06, 0.34, suv.y) * (1.0 - smoothstep(0.64, 0.95, suv.y));
   float seamMask = mix(valleyBand, 1.0, clamp(uSeamMist * 1.15, 0.0, 1.0));
 
   float soundSmokeBoost = uSoundLevel * 0.54 + uBass * 0.36 + uGust * 0.25;
   float smokeAlpha = smokeDensity * seamMask * (uAmbientMist + soundSmokeBoost + uSeamMist * 0.85);
 
-  // 360° 段落交界補一層柔和羽化霧底，確保高霧量接縫不留痕跡
+  // 出海時於海天交界與外圍天空以 WebGL GPU 柔和羽化出宣紙遠空與垂天高雲（完全收束左右底角，100% 零硬邊）
+  float skyFrameA = 0.0;
+  vec3 skyFrameCol = uMistColor;
+  if (oceanP > 0.005) {
+    vec2 islandD = vec2((suv.x - 0.5) / 0.275, (suv.y - 0.33) / 0.24);
+    float edgeFade = smoothstep(0.68, 1.0, length(islandD));
+    // 延伸覆蓋至 horizonY + 0.08 與海面無縫重疊，徹底消除左右山腳直邊
+    float aboveSea = 1.0 - smoothstep(horizonY + 0.015, horizonY + 0.085, suv.y);
+    skyFrameA = clamp(edgeFade * aboveSea * oceanP, 0.0, 1.0);
+
+    float cloudWisp = smoothstep(0.42, 0.84, f) * (0.22 + 0.18 * smoothstep(0.35, 0.0, suv.y));
+    vec3 skyPaper = mix(uMistColor, vec3(0.914, 0.918, 0.918), 0.55);
+    skyFrameCol = mix(skyPaper, mix(uMistColor, uInkColor, 0.24), cloudWisp);
+
+    float horizonFog = exp(-pow((suv.y - (horizonY + 0.015)) * 12.0, 2.0)) * (0.44 + 0.38 * f);
+    float highCloud = smoothstep(0.26, 0.0, suv.y) * smoothstep(0.46, 0.84, f) * 0.32;
+    smokeAlpha = max(smokeAlpha, (horizonFog + highCloud) * oceanP);
+  }
+
   float seamVeil = uSeamMist * 0.52 * (0.72 + 0.28 * f);
   smokeAlpha = clamp(smokeAlpha + seamVeil, 0.0, 0.92);
 
-  // 真煙雙色層次：中心為透亮宣白煙氣，捲曲暗流處揉入極淡青墨煙影，立體如水墨渲染
-  float inkTint = smoothstep(0.55, 1.15, length(q)) * (0.14 + uBass * 0.12);
+  float inkTint = smoothstep(0.55, 1.15, length(q)) * (0.14 + uBass * 0.12 + oceanP * 0.08);
   vec3 smokeCol = mix(min(vec3(1.0), uMistColor + vec3(0.05)), uInkColor, inkTint);
 
-  // 將煙霧層柔和覆疊於水波層之上（標準 Porter-Duff over 混合）
-  float outAlpha = smokeAlpha + alpha * (1.0 - smokeAlpha);
-  vec3 outCol = (smokeCol * smokeAlpha + col * alpha * (1.0 - smokeAlpha)) / max(0.0001, outAlpha);
+  // 先以宣紙遠空羽化外框覆於水波層底上，再疊加動態真煙層
+  float baseA = skyFrameA + alpha * (1.0 - skyFrameA);
+  vec3 baseCol = (skyFrameCol * skyFrameA + col * alpha * (1.0 - skyFrameA)) / max(0.0001, baseA);
+
+  float outAlpha = smokeAlpha + baseA * (1.0 - smokeAlpha);
+  vec3 outCol = (smokeCol * smokeAlpha + baseCol * baseA * (1.0 - smokeAlpha)) / max(0.0001, outAlpha);
 
   gl_FragColor = vec4(outCol, outAlpha);
 }
@@ -352,6 +410,7 @@ export class InkFluidShader {
       'uYawScroll',
       'uSeamMist',
       'uAmbientMist',
+      'uOcean',
       'uMistColor',
       'uInkColor',
       'uSoundLevel',
@@ -409,7 +468,7 @@ export class InkFluidShader {
     slot.strength = clamp(strength, 0.25, 1.8);
   }
 
-  updateAndRender({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null, seasonCfg = null }) {
+  updateAndRender({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null, seasonCfg = null, oceanProgress = 0 }) {
     if (!this.ready) return;
 
     const snd = sound || { level: 0, bass: 0, mid: 0, high: 0, peak: 0, micPeak: 0 };
@@ -438,12 +497,13 @@ export class InkFluidShader {
     }
     this.acousticGust *= Math.exp(-dt * 2.0);
 
-    // 麥克風聲音突波自動於湖面激起物理液態擴散波環（無聲時不觸發）
+    // 麥克風聲音突波自動於湖面／海面激起物理液態擴散波環（無聲時不觸發）
     this.soundRippleCooldown = Math.max(0, this.soundRippleCooldown - dt);
     const trig = Math.max(snd.peak, (snd.micPeak || 0) * 1.35);
     if ((trig > 0.09 || snd.level > 0.16) && this.soundRippleCooldown <= 0) {
       const rx = window.innerWidth * (0.16 + Math.random() * 0.68);
-      const ry = window.innerHeight * (0.60 + Math.random() * 0.31);
+      const minY = lerp(0.60, 0.50, oceanProgress);
+      const ry = window.innerHeight * (minY + Math.random() * (0.91 - minY));
       this.addLiquidRipple(rx, ry, 0.72 + snd.bass * 0.95 + trig * 0.55);
       this.soundRippleCooldown = snd.level > 0.45 ? 0.22 : 0.36;
     }
@@ -479,6 +539,7 @@ export class InkFluidShader {
     gl.uniform1f(u.uYawScroll, this.yawScroll);
     gl.uniform1f(u.uSeamMist, this.smoothedSeamMist);
     gl.uniform1f(u.uAmbientMist, seasonCfg ? seasonCfg.ambientMist * 1.45 : 0.34);
+    gl.uniform1f(u.uOcean, clamp(oceanProgress, 0, 1));
 
     gl.uniform3fv(u.uMistColor, this.mistColor);
     gl.uniform3fv(u.uInkColor, this.inkColor);

@@ -39,24 +39,72 @@ body {
   -webkit-user-select: none;
 }
 
-/* 3D 高斯潑濺雙層畫布容器 */
+/* 3D 高斯潑濺雙層畫布容器（出海模式時平滑遠退至海天遠岸並羽化邊界） */
 #stage-wrap {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
-  background: var(--paper-bg);
+  background: transparent;
+  transform-origin: 50% 42%;
   transition: filter 1.6s var(--ease-ink);
-  will-change: filter;
+  will-change: filter, transform;
 }
 
 .splat-canvas {
-  position: fixed;
+  position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
   touch-action: none;
+}
+
+/* 海上遠眺模式專屬「歸岸入畫」宣紙按鈕 */
+.ocean-return-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%) translateY(12px);
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(168, 51, 40, 0.34);
+  background: rgba(246, 244, 238, 0.88);
+  color: var(--seal-red);
+  font-family: var(--font-serif);
+  font-size: 0.88rem;
+  letter-spacing: 0.2em;
+  box-shadow: 0 10px 28px rgba(24, 28, 27, 0.14);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.55s var(--ease-ink), transform 0.55s var(--ease-ink), background 0.25s;
+}
+
+.ocean-return-pill svg {
+  width: 15px;
+  height: 15px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ocean-return-pill.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
+}
+
+.ocean-return-pill:hover {
+  background: rgba(252, 250, 245, 0.96);
 }
 
 /* WebGL GPU 真煙與液態水波流體層 */

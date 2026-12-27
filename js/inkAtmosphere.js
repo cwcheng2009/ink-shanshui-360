@@ -191,19 +191,26 @@ export class InkAtmosphere {
       tone: i % 7 === 0 ? 'blossom' : i % 3 === 0 ? 'light' : 'ink',
     }));
 
-    // 鯤鵬四階段狀態機：'kun' (巨鯤游淵) -> 'breach' (破水躍空) -> 'morph' (墨粒幻化) -> 'peng' (垂天凌雲)
+    // 鯤鵬五階段狀態機：'kun' (巨鯤游淵) -> 'breach' (破水躍空) -> 'morph' (墨粒幻化) -> 'soar_out' (飛出山水入海) -> 'sea_voyage' (北冥滄海遠眺山水) -> 'return_shore' (歸航入畫)
+    this.oceanProgress = 0;
+    this.targetOcean = 0;
+    this.seaSkimEvent = null; // 當大鵬掠海擊水時通知 GPU 海面產生真實液態大浪環
+
     this.myth = {
       phase: 'kun',
       t: 0,
       dir: 1,
       x: 0.24,
       y: 0.78,
+      depthZ: 0.9, // 遠近透視深度（0.4 = 遠在山巒之際，1.4 = 掠過前景大海）
       vx: 0,
       vy: 0,
       pitch: 0,
       breachStartX: 0.28,
       breachApexX: 0.5,
-      autoCooldown: 24,
+      swoopTimer: 0,
+      swoopTargetX: 0.5,
+      autoCooldown: 34,
       trail: [],
       splashes: [],
       morphParticles: [],
@@ -282,14 +289,48 @@ export class InkAtmosphere {
     return this.myth.phase;
   }
 
+  getOceanProgress() {
+    return this.oceanProgress;
+  }
+
+  isInOceanRealm() {
+    return this.targetOcean > 0.5 || this.oceanProgress > 0.35;
+  }
+
+  consumeSeaSkimEvent() {
+    const evt = this.seaSkimEvent;
+    this.seaSkimEvent = null;
+    return evt;
+  }
+
   /**
-   * 立即喚起「巨鯤破水躍空 → 墨粒幻化為大鵬」四階段演繹。
+   * 讓大鵬盤旋歸返遠方山水，鏡頭自北冥滄海絲滑飛回煙雨水鄉。
+   */
+  returnFromOcean() {
+    const m = this.myth;
+    this.targetOcean = 0;
+    if (m.phase === 'soar_out' || m.phase === 'sea_voyage') {
+      m.phase = 'return_shore';
+      m.t = 0;
+      m.swoopTimer = 0;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 喚起「巨鯤破水躍空 → 墨粒幻化為大鵬 → 飛出山水進入延伸大海」；若已置身滄海，則觸發大鵬低空掠海擊水。
    */
   summonKunPeng(fromX = null) {
     this.creaturesEnabled = true;
     const m = this.myth;
-    if (m.phase === 'breach' || m.phase === 'morph' || m.phase === 'peng') {
-      // 若正在幻化或大鵬已在空中，喚起一群水墨歸鴻呼應
+    if (m.phase === 'sea_voyage') {
+      // 已在滄海遠眺模式：觸發大鵬低空掠海「水擊三千里」俯衝
+      m.swoopTimer = 2.6;
+      m.swoopTargetX = fromX !== null ? clamp(fromX, 0.22, 0.78) : 0.5;
+      return 'swoop';
+    }
+    if (m.phase === 'breach' || m.phase === 'morph' || m.phase === 'soar_out' || m.phase === 'return_shore') {
       this._spawnDistantFlock(
         Math.random() * 0.4 + 0.15,
         0.18 + Math.random() * 0.16,
@@ -303,6 +344,7 @@ export class InkAtmosphere {
     const startX = fromX !== null ? clamp(fromX, 0.22, 0.78) : clamp(m.x, 0.24, 0.76);
     m.x = startX;
     m.y = 0.78;
+    m.depthZ = 0.92;
     m.breachStartX = startX;
     m.dir = startX < 0.5 ? 1 : -1;
     m.breachApexX = clamp(startX + m.dir * 0.22, 0.26, 0.74);
@@ -545,15 +587,18 @@ export class InkAtmosphere {
       if (this.swirls[i].life <= 0) this.swirls.splice(i, 1);
     }
 
-    // 2. 3D 鎖定流動飛瀑（於前景雲霧與飛鳥之下繪製，自然融入山谷霧氣）
-    if (segmentCameras.length) {
+    // 2. 3D 鎖定流動飛瀑（於水鄉模式清晰流瀉，飛出大海遠眺時自然淡入遠嵐）
+    if (segmentCameras.length && this.oceanProgress < 0.72) {
+      ctx.save();
+      ctx.globalAlpha = clamp(1 - this.oceanProgress * 1.5, 0, 1);
       this._drawWaterfalls(ctx, w, h, dt, segmentCameras, snd);
+      ctx.restore();
     }
 
     // 3. 潛游巨鯤（水下悠游時繪製於水波之下，呈現水下厚重墨影）
     if (this.creaturesEnabled) {
       this._updateMyth(dt, yawDelta, snd.level);
-      if (this.myth.phase === 'kun') {
+      if (this.myth.phase === 'kun' && this.oceanProgress < 0.35) {
         this._drawKun(ctx, w, h, false);
       }
     }
@@ -563,8 +608,10 @@ export class InkAtmosphere {
       this._drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd);
     }
 
-    // 5. 真實 3D 場景漁船水際柔波與點槳微漪（船體本身由 SplatEngine 渲染原始 3D 高斯點雲，絕不繪製虛構 2D 剪影）
-    this._updateAndDrawRealBoatWake(ctx, w, h, dt, yawDelta, boatAnchor);
+    // 5. 真實 3D 場景漁船水際柔波與點槳微漪（飛出大海後自然淡出）
+    if (this.oceanProgress < 0.65) {
+      this._updateAndDrawRealBoatWake(ctx, w, h, dt, yawDelta, boatAnchor);
+    }
 
     if (!useFluidShader) {
       this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, snd);
@@ -573,7 +620,7 @@ export class InkAtmosphere {
     // 6. 點擊水墨暈散與天際墨暈（極柔邊墨暈，搭配 GPU 立體液態水波環）
     this._drawRipplesAndBlooms(ctx, dt, yawDelta, useFluidShader);
 
-    // 7. 破水躍空巨鯤、180 顆水墨粒子幻化漩渦、遠空飛鳥與垂天大鵬
+    // 7. 破水躍空巨鯤、180 顆水墨粒子幻化漩渦、遠空飛鳥與飛出大海之垂天大鵬
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
     if (this.creaturesEnabled) {
       if (this.myth.phase === 'breach') {
@@ -583,7 +630,11 @@ export class InkAtmosphere {
         this._drawKun(ctx, w, h, true);
         this._drawMorphParticles(ctx, w, h, dt);
         this._drawPengAndSplashes(ctx, w, h, dt);
-      } else if (this.myth.phase === 'peng') {
+      } else if (
+        this.myth.phase === 'soar_out' ||
+        this.myth.phase === 'sea_voyage' ||
+        this.myth.phase === 'return_shore'
+      ) {
         this._drawMorphParticles(ctx, w, h, dt);
         this._drawPengAndSplashes(ctx, w, h, dt);
       }
@@ -1204,8 +1255,15 @@ export class InkAtmosphere {
     const m = this.myth;
     m.t += dt;
 
+    // 平滑推進「飛出山水進入延伸大海」的轉場進度 oceanProgress (0 = 水鄉畫卷, 1 = 北冥滄海遠眺山水)
+    const oceanSpeed = this.targetOcean > this.oceanProgress ? 0.95 : 1.35;
+    this.oceanProgress += (this.targetOcean - this.oceanProgress) * (1 - Math.exp(-dt * oceanSpeed));
+    if (Math.abs(this.oceanProgress - this.targetOcean) < 0.002) {
+      this.oceanProgress = this.targetOcean;
+    }
+
     if (m.phase === 'kun') {
-      // 第一幕：巨鯤游淵（於深水優雅擺尾游動）
+      // 第一幕：巨鯤游淵（於深水優雅擺尾游動；由使用者點擊「鯤鵬」、快捷鍵 K 或聆風喚起飛出大海）
       const speed = 0.025 + soundLevel * 0.018;
       m.x += m.dir * speed * dt - yawDelta * 0.0024;
       const targetY = 0.785 + Math.sin(this.time * 0.65) * 0.04;
@@ -1222,12 +1280,6 @@ export class InkAtmosphere {
       // 偶爾在巨鯤背脊上方輕掀水波
       if (Math.random() < dt * 0.65 && m.x > 0.1 && m.x < 0.9) {
         this.addWaterRipple(m.x * this.w, m.y * this.h, 0.72);
-      }
-
-      // 每隔一段時間於視野中自動破水躍空化鵬
-      m.autoCooldown -= dt;
-      if (m.autoCooldown <= 0 && m.x > 0.24 && m.x < 0.76) {
-        this.summonKunPeng(m.x);
       }
     } else if (m.phase === 'breach') {
       // 第二幕：破水躍空（巨鯤沿高拋弧線騰空躍出水面，持續 1.35 秒）
@@ -1270,44 +1322,108 @@ export class InkAtmosphere {
       const p = clamp(m.t / dur, 0, 1);
       m.x += m.dir * 0.036 * dt - yawDelta * 0.0015;
       m.y = 0.35 - Math.sin(p * Math.PI * 0.5) * 0.045 + Math.sin(this.time * 2.2) * 0.006;
+      m.depthZ = lerp(0.92, 0.96, p);
       m.pitch += (-0.12 - m.pitch) * (1 - Math.exp(-dt * 6));
 
       if (p >= 1) {
-        m.phase = 'peng';
+        // 化鵬完成：立即振翅飛出山水領域，展開延伸的北冥大海！
+        m.phase = 'soar_out';
         m.t = 0;
         m.trail = [];
+        this.targetOcean = 1;
       }
-    } else if (m.phase === 'peng') {
-      // 第四幕：垂天凌雲（大鵬振翅翱翔山巔，翼尖持續飄散水墨羽塵，持續約 11.5 秒）
-      const p = clamp(m.t / 11.5, 0, 1);
-      m.x += m.dir * (0.048 + soundLevel * 0.022) * dt - yawDelta * 0.0014;
-      m.y = 0.305 - Math.sin(p * Math.PI * 0.72) * 0.17 + Math.sin(this.time * 1.45) * 0.012;
-      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.26 * (1 - p * 0.7) });
-      if (m.trail.length > 30) m.trail.shift();
+    } else if (m.phase === 'soar_out') {
+      // 第四幕：飛出山水・扶搖入海（大鵬展翼飛離山谷，鏡頭隨之拉遠升空展開延伸大海，持續 3.8 秒）
+      this.targetOcean = 1;
+      const dur = 3.8;
+      const p = clamp(m.t / dur, 0, 1);
+      const ease = p * p * (3 - 2 * p);
 
-      // 翼尖偶爾飄落水墨細羽粒子
-      if (Math.random() < dt * 14 && m.featherMotes.length < 48) {
-        const size = Math.min(this.w, this.h) * 0.062;
-        const flap = Math.sin(this.time * 3.1 - 0.65);
-        m.featherMotes.push({
-          x: m.x * this.w - m.dir * size * (0.9 + Math.random() * 0.65),
-          y: m.y * this.h + (-size * 0.85 * flap - size * 0.15) + (Math.random() - 0.5) * 18,
-          vx: -m.dir * (18 + Math.random() * 28),
-          vy: 8 + Math.random() * 22,
-          size: 1.5 + Math.random() * 2.8,
-          life: 1.0,
-          isLight: Math.random() < 0.25,
-        });
+      const targetX = clamp(0.5 + m.dir * (0.28 * Math.sin(p * Math.PI)), 0.18, 0.82);
+      m.x += (targetX - m.x) * (1 - Math.exp(-dt * 2.4)) - yawDelta * 0.0014;
+      m.y = lerp(0.30, 0.25, ease) - Math.sin(p * Math.PI) * 0.06 + Math.sin(this.time * 1.8) * 0.012;
+      // 飛出場景迎面掠向廣闊海面：透視景深由遠放大再優雅拉出巡航高度
+      m.depthZ = lerp(0.96, 1.24, Math.sin(p * Math.PI * 0.65));
+
+      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.28 });
+      if (m.trail.length > 34) m.trail.shift();
+
+      this._emitPengFeathers(dt, 18);
+
+      if (p >= 1) {
+        m.phase = 'sea_voyage';
+        m.t = 0;
+      }
+    } else if (m.phase === 'sea_voyage') {
+      // 第五幕：北冥滄海・遠眺山水（大鵬於萬頃水墨大海上空自由 3D 盤旋，遠近俯仰穿梭於滄海與遠山之間）
+      this.targetOcean = 1;
+      const prevX = m.x;
+
+      if (m.swoopTimer > 0) {
+        m.swoopTimer = Math.max(0, m.swoopTimer - dt);
+        const sp = 1 - m.swoopTimer / 2.6;
+        const dive = Math.sin(sp * Math.PI);
+        const aimX = lerp(m.x, m.swoopTargetX, 1 - Math.exp(-dt * 2.2));
+        m.x = clamp(aimX - yawDelta * 0.0016, 0.14, 0.86);
+        m.y = 0.26 + dive * 0.34; // 俯衝貼近海面「水擊三千里」
+        m.depthZ = 0.95 + dive * 0.48;
+        if (dive > 0.78 && Math.random() < dt * 10) {
+          const sx = m.x * this.w;
+          const sy = clamp(m.y + 0.07, 0.52, 0.86) * this.h;
+          this._spawnInkSplashes(sx, sy, 3);
+          this.seaSkimEvent = { x: sx, y: sy, strength: 1.35 };
+        }
+      } else {
+        // 寬闊壯麗的海上 3D 雙環巡航軌跡（高飛出遠山外空 → 振翅俯掠前景開闊大海）
+        const orbit = m.t * (0.42 + soundLevel * 0.14);
+        const targetX = 0.5 + Math.sin(orbit) * 0.38;
+        const depthWave = Math.cos(orbit * 0.55); // -1 (遠眺山水高空) .. +1 (近掠前景滄海)
+        const nearP = depthWave * 0.5 + 0.5;
+        const targetY = lerp(0.18, 0.62, nearP) + Math.sin(orbit * 1.8) * 0.04;
+        const targetZ = lerp(0.54, 1.42, nearP);
+
+        m.x += (targetX - m.x) * (1 - Math.exp(-dt * 2.2)) - yawDelta * 0.0018;
+        m.y += (targetY - m.y) * (1 - Math.exp(-dt * 2.4));
+        m.depthZ += (targetZ - m.depthZ) * (1 - Math.exp(-dt * 2.2));
+
+        // 掠過前景海面時自然激起海風白浪
+        if (m.depthZ > 1.08 && m.y > 0.48 && Math.random() < dt * 4.5) {
+          const sx = m.x * this.w;
+          const sy = clamp(m.y + 0.1, 0.54, 0.88) * this.h;
+          this.seaSkimEvent = { x: sx, y: sy, strength: 1.05 };
+        }
       }
 
-      if (p >= 1 || m.x < -0.26 || m.x > 1.26) {
+      const vx = m.x - prevX;
+      if (Math.abs(vx) > 0.0006) {
+        m.dir = vx > 0 ? 1 : -1;
+      }
+
+      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.24 * clamp(m.depthZ, 0.45, 1.1) });
+      if (m.trail.length > 32) m.trail.shift();
+
+      this._emitPengFeathers(dt, 12);
+    } else if (m.phase === 'return_shore') {
+      // 歸航入畫：大鵬朝遠方山巔飛返，鏡頭自大海平滑飛回煙雨水鄉（持續 2.6 秒）
+      this.targetOcean = 0;
+      const dur = 2.6;
+      const p = clamp(m.t / dur, 0, 1);
+      m.x += (0.52 - m.x) * (1 - Math.exp(-dt * 2.2)) - yawDelta * 0.0014;
+      m.y += (0.28 - m.y) * (1 - Math.exp(-dt * 2.2));
+      m.depthZ = lerp(m.depthZ, 0.42, 1 - Math.exp(-dt * 2.6));
+      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.22 * (1 - p) });
+      if (m.trail.length > 26) m.trail.shift();
+
+      if (p >= 1) {
         m.phase = 'kun';
         m.t = 0;
-        m.x = m.dir > 0 ? -0.16 : 1.16;
+        m.x = 0.24;
         m.y = 0.79;
+        m.depthZ = 0.9;
         m.pitch = 0;
         m.morphParticles = [];
-        m.autoCooldown = 38 + Math.random() * 18;
+        m.trail = [];
+        m.autoCooldown = 48 + Math.random() * 20;
       }
     }
 
@@ -1321,6 +1437,23 @@ export class InkAtmosphere {
       fm.y += fm.vy * dt;
       fm.life -= dt * 0.75;
       if (fm.life <= 0) m.featherMotes.splice(i, 1);
+    }
+  }
+
+  _emitPengFeathers(dt, rate = 14) {
+    const m = this.myth;
+    if (Math.random() < dt * rate && m.featherMotes.length < 52) {
+      const size = Math.min(this.w, this.h) * 0.062 * clamp(m.depthZ || 1, 0.45, 1.35);
+      const flap = Math.sin(this.time * 3.1 - 0.65);
+      m.featherMotes.push({
+        x: m.x * this.w - m.dir * size * (0.9 + Math.random() * 0.65),
+        y: m.y * this.h + (-size * 0.85 * flap - size * 0.15) + (Math.random() - 0.5) * 18,
+        vx: -m.dir * (18 + Math.random() * 28),
+        vy: 8 + Math.random() * 22,
+        size: (1.4 + Math.random() * 2.6) * clamp(m.depthZ || 1, 0.5, 1.2),
+        life: 1.0,
+        isLight: Math.random() < 0.28,
+      });
     }
   }
 
@@ -1765,17 +1898,38 @@ export class InkAtmosphere {
       ctx.restore();
     }
 
-    // 4. 繪製垂天大鵬本體（於 morph 後半段隨 180 顆粒子匯聚漸次凝結成形）
+    // 4. 繪製垂天大鵬本體（支援遠近 3D 透視尺度 depthZ，並於大海上投下隨海浪移動的水墨翼影）
     const fadeIn = m.phase === 'morph' ? clamp((m.t - 1.05) / 0.85, 0, 1) : 1;
-    const fadeOut = m.phase === 'peng' ? clamp(1 - Math.max(0, m.t - 8.5) / 3.0, 0, 1) : 1;
+    const fadeOut = m.phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
     const alpha = fadeIn * fadeOut;
     if (alpha <= 0.01) return;
 
     const px = m.x * w;
     const py = m.y * h;
-    const size = Math.min(w, h) * 0.062 * (0.9 + fadeIn * 0.12);
-    const flap = Math.sin(this.time * 3.1);
-    const flapOuter = Math.sin(this.time * 3.1 - 0.65);
+    const zScale = clamp(m.depthZ || 1.0, 0.42, 1.45);
+    const size = Math.min(w, h) * 0.064 * zScale * (0.9 + fadeIn * 0.12);
+    const flap = Math.sin(this.time * (m.swoopTimer > 0 ? 4.2 : 3.0));
+    const flapOuter = Math.sin(this.time * (m.swoopTimer > 0 ? 4.2 : 3.0) - 0.65);
+
+    // 4a. 在北冥大海上空飛翔時，於下方海面投射隨高度與遠近縮放的柔和墨影
+    if (this.oceanProgress > 0.15) {
+      const seaY = clamp(0.49 + zScale * 0.28, 0.50, 0.92) * h;
+      const shW = size * (1.7 + (1 - clamp((seaY - py) / (h * 0.55), 0, 1)) * 0.7);
+      const shH = shW * 0.18;
+      const shAlpha = 0.2 * alpha * this.oceanProgress * clamp(zScale * 0.85, 0.25, 1.0);
+      ctx.save();
+      const sg = ctx.createRadialGradient(px, seaY, shW * 0.08, px, seaY, shW);
+      sg.addColorStop(0, `rgba(${ir},${ig},${ib},${shAlpha.toFixed(3)})`);
+      sg.addColorStop(0.55, `rgba(${ir},${ig},${ib},${(shAlpha * 0.42).toFixed(3)})`);
+      sg.addColorStop(1, `rgba(${ir},${ig},${ib},0)`);
+      ctx.translate(px, seaY);
+      ctx.scale(1, shH / Math.max(1, shW));
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(0, 0, shW, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     ctx.save();
     ctx.translate(px, py);
