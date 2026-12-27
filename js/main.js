@@ -399,6 +399,7 @@ function handlePointerEnd(e) {
       atmosphere.handleTap(e.clientX, e.clientY);
       if (e.clientY > window.innerHeight * 0.48) {
         fluid.addLiquidRipple(e.clientX, e.clientY, 1.25);
+        engine.guideBoatAtScreen(e.clientX, e.clientY);
       }
       dismissHint();
     }
@@ -744,6 +745,10 @@ function tick(now) {
     if (params.get('soundtest') === '1' && !audio._testPulse) {
       audio.injectTestSound(0.82, 60000);
     }
+    const boatAnchor = engine.getVisibleBoatScreenAnchor();
+    if (boatAnchor?.oarDipPulse && boatAnchor.x > 0 && boatAnchor.x < window.innerWidth) {
+      fluid.addLiquidRipple(boatAnchor.x, boatAnchor.y + 4, 0.58 * boatAnchor.depthScale);
+    }
     fluid.updateAndRender({
       dt,
       yaw: picked.yaw,
@@ -761,6 +766,7 @@ function tick(now) {
       sound: audioState,
       segmentCameras: engine.getVisibleSegmentCameras(),
       useFluidShader: fluid.ready,
+      boatAnchor,
     });
   }
 

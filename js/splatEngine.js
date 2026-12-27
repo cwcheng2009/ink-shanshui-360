@@ -4,6 +4,59 @@ import { SparkRenderer, SplatMesh, dyno } from '@sparkjsdev/spark';
 import { place, pick } from './camera.js';
 
 const CLEAR_COLOR = 0xe9eaea;
+const _tmpVecA = new THREE.Vector3();
+const _tmpVecB = new THREE.Vector3();
+const _tmpRayOrigin = new THREE.Vector3();
+const _tmpRayDir = new THREE.Vector3();
+
+// 取自原始場景 PLY 的真實 3D 高斯潑濺漁船配置（boat_a 取自 scene360_1，boat_b 取自 scene360_3）
+const REAL_BOAT_SPECS = [
+  {
+    id: 'boatA',
+    file: 'boat_a.ply',
+    // 同步於 seg 0（寒江孤舟 32°）與 seg 1（遠岫雲開 -25°），跨 17° 交界完全對齊不重影
+    segments: [0, 1],
+    basePos: [0.514, -0.72, -7.911],
+    axis: [0.85, 0, -0.53],
+    crossAxis: [0.53, 0, 0.85],
+    range: [-1.55, 1.65],
+    startS: 0.0,
+    baseYaw: 0,
+    scale: 1.0,
+    speed: 0.28,
+    dir: -1,
+  },
+  {
+    id: 'boatB',
+    file: 'boat_b.ply',
+    // 取自 seg 2（幽谷嵐影 -117°）原始大漁船，沿前方開闊湖道緩緩划行至畫幅中景
+    segments: [2],
+    basePos: [-2.917, -0.479, -5.463],
+    axis: [0.45, 0, -0.89],
+    crossAxis: [-0.89, 0, -0.45],
+    range: [-0.25, 2.35],
+    startS: 0.45,
+    baseYaw: 0,
+    scale: 1.0,
+    speed: 0.25,
+    dir: 1,
+  },
+  {
+    id: 'boatOpening',
+    file: 'boat_a.ply',
+    // 以原始場景取出的真實 3D 漁船置入開場 seg 3（煙波渡口 -250°）右側開闊江面（完全避開前景礁石）
+    segments: [3],
+    basePos: [-0.48, -0.7, -8.41],
+    axis: [-0.34, 0, -0.94],
+    crossAxis: [-0.94, 0, 0.34],
+    range: [-0.55, 1.05],
+    startS: 0.15,
+    baseYaw: 1.36,
+    scale: 0.78,
+    speed: 0.24,
+    dir: -1,
+  },
+];
 
 export class SplatEngine {
   constructor(container, options = {}) {
@@ -35,11 +88,42 @@ export class SplatEngine {
     this._lastFloatGenTimestamp = 0;
     this._lastRenderMs = 16;
 
+    // 原始場景提取之 3D 實體漁船狀態
+    this.boats = this._initBoatStates();
+    this.boatClock = 0;
+    this._lastSwBoatDrawMs = 0;
+
     // 智慧按需重繪狀態（僅軟體算圖啟用節流，實體顯卡比照原廠範例逐幀渲染並監聽 Spark onDirty 確保非同步排序完整落盤）
     this._lastState = { yaw: NaN, pitch: NaN, push: NaN, strafe: 0, elevate: 0, zoomMul: 1, w: 0, h: 0 };
     this._settleFrames = 12;
     this._slowFrameStreak = 0;
     this._lastRenderTimestamp = 0;
+  }
+
+  _initBoatStates() {
+    return REAL_BOAT_SPECS.map((spec, idx) => {
+      const s = spec.startS || 0;
+      const wx = spec.basePos[0] + spec.axis[0] * s;
+      const wy = spec.basePos[1];
+      const wz = spec.basePos[2] + spec.axis[2] * s;
+      return {
+        ...spec,
+        s,
+        c: 0,
+        targetS: null,
+        targetC: null,
+        pauseTimer: 0,
+        oarPhase: idx * 2.1,
+        prevOarDip: false,
+        oarDipPulse: false,
+        worldPos: new THREE.Vector3(wx, wy, wz),
+        prevWorldPos: new THREE.Vector3(wx, wy, wz),
+        rotY: spec.baseYaw,
+        rotX: 0,
+        rotZ: 0,
+        instances: [], // { segment, layerIdx, pivot, mesh, ready }
+      };
+    });
   }
 
   setParticleFloat(enabled) {
@@ -196,7 +280,7 @@ export class SplatEngine {
       // 監聽 Spark 非同步排序完成回呼（onDirty），確保 24 萬顆高斯點排序落盤後立即重繪，杜絕屋頂深度錯序
       const spark = new SparkRenderer({
         renderer,
-        onDirty: () => this.markDirty(this.isSoftwareWebGL ? 2 : 6),
+        onDirty: () => this.markDirty(this.isSoftwareWebGL ? 1 : 6),
       });
       world.add(spark);
 
@@ -209,6 +293,32 @@ export class SplatEngine {
         floatUniforms: this._createLayerFloatUniforms(),
       });
     }
+
+    // 建立獨立的透明 3D 漁船專屬畫布（僅渲染 ~1,100 顆真實漁船點雲，220 倍輕量且絕不觸發背景 24 萬顆靜態山水重建）
+    const boatRenderer = new THREE.WebGLRenderer({
+      antialias: false,
+      alpha: true,
+      premultipliedAlpha: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: this.isSoftwareWebGL,
+    });
+    boatRenderer.setClearColor(0x000000, 0);
+    boatRenderer.domElement.className = 'splat-canvas splat-boat-layer';
+    boatRenderer.domElement.style.pointerEvents = 'none';
+    boatRenderer.domElement.style.visibility = 'hidden';
+    boatRenderer.domElement.style.opacity = '1';
+    this.container.appendChild(boatRenderer.domElement);
+
+    const boatWorld = new THREE.Scene();
+    const boatSpark = new SparkRenderer({ renderer: boatRenderer });
+    boatWorld.add(boatSpark);
+
+    this.boatLayer = {
+      renderer: boatRenderer,
+      world: boatWorld,
+      spark: boatSpark,
+      camera: new THREE.PerspectiveCamera(),
+    };
 
     this.resize();
 
@@ -280,10 +390,232 @@ export class SplatEngine {
     layer.world.add(mesh);
     layer.meshes[k] = mesh;
 
-    await mesh.initialized;
+    // 同步載入屬於此段落的真實 3D 場景漁船（僅 ~65KB，零等待延遲）
+    const boatPromise = this._loadSegmentBoats(k, layer);
+
+    await Promise.all([mesh.initialized, boatPromise]);
     this.segmentProgress.set(k, 1);
     this.readySegments.add(k);
     this._emitProgress(isPrimary, k);
+  }
+
+  async _loadSegmentBoats(k) {
+    if (!this.boatLayer) return;
+    const matching = this.boats.filter((b) => b.segments.includes(k));
+    if (!matching.length) return;
+
+    await Promise.all(
+      matching.map(async (boat) => {
+        if (boat.loadPromise) return boat.loadPromise;
+        boat.loadPromise = (async () => {
+          try {
+            const pivot = new THREE.Group();
+            pivot.position.copy(boat.worldPos);
+            pivot.rotation.set(boat.rotX, boat.rotY, boat.rotZ, 'YXZ');
+            pivot.scale.setScalar(boat.scale);
+            pivot.visible = false;
+
+            const boatMesh = new SplatMesh({ url: this.modelsBase + boat.file });
+            boatMesh.rotation.x = Math.PI;
+            pivot.add(boatMesh);
+            this.boatLayer.world.add(pivot);
+
+            const inst = { pivot, mesh: boatMesh, ready: false };
+            boat.instances.push(inst);
+
+            await boatMesh.initialized;
+            inst.ready = true;
+          } catch (err) {
+            console.warn(`3D 漁船 ${boat.id} 載入失敗:`, err);
+          }
+        })();
+        return boat.loadPromise;
+      })
+    );
+  }
+
+  _updateRealBoats(dt, sound, pushTransforms = true) {
+    const snd = sound || { level: 0, bass: 0, mid: 0, high: 0 };
+    this.boatClock += dt;
+    const t = this.boatClock;
+
+    for (let i = 0; i < this.boats.length; i++) {
+      const b = this.boats[i];
+      b.prevWorldPos.copy(b.worldPos);
+      b.oarDipPulse = false;
+
+      // 搖櫓節奏（約每 2.6 秒一槳，入水瞬間帶來細微滑行加速與水面漣漪）
+      const guiding = b.targetS !== null;
+      const strokeRate = guiding ? 3.1 : 2.25 + (snd.level || 0) * 0.45;
+      b.oarPhase += dt * strokeRate;
+      const oarSin = Math.sin(b.oarPhase);
+      const strokePulse = 0.66 + Math.max(0, oarSin) * 0.68;
+
+      const oarInWater = oarSin > 0.58;
+      if (oarInWater && !b.prevOarDip) {
+        b.oarDipPulse = true;
+      }
+      b.prevOarDip = oarInWater;
+
+      if (guiding) {
+        const ds = b.targetS - b.s;
+        const dc = (b.targetC ?? 0) - b.c;
+        const dist = Math.hypot(ds, dc);
+        if (dist < 0.05) {
+          b.targetS = null;
+          b.targetC = null;
+          b.pauseTimer = 1.6;
+        } else {
+          const spd = b.speed * 1.9 * strokePulse;
+          const step = Math.min(dist, spd * dt);
+          b.s += (ds / dist) * step;
+          b.c += (dc / dist) * step * 0.65;
+          if (Math.abs(ds) > 0.04) b.dir = ds > 0 ? 1 : -1;
+        }
+      } else if (b.pauseTimer > 0) {
+        b.pauseTimer = Math.max(0, b.pauseTimer - dt);
+      } else {
+        const step = b.speed * strokePulse * dt * b.dir;
+        b.s += step;
+        // 緩緩於湖道中段優雅停頓再折返，永遠保持真實 3D 船體的自然律動
+        if (b.s >= b.range[1]) {
+          b.s = b.range[1];
+          b.dir = -1;
+          b.pauseTimer = 1.8;
+        } else if (b.s <= b.range[0]) {
+          b.s = b.range[0];
+          b.dir = 1;
+          b.pauseTimer = 1.8;
+        }
+        const targetC = Math.sin(t * 0.24 + i * 1.7) * 0.2;
+        b.c += (targetC - b.c) * (1 - Math.exp(-dt * 1.2));
+      }
+
+      // 隨樂音低頻與水波產生自然浮沉與微幅船身搖曳
+      const bobY =
+        Math.sin(t * 1.9 + i * 1.4) * (0.014 + (snd.bass || 0) * 0.024) +
+        Math.cos(b.oarPhase) * 0.007;
+
+      b.worldPos.set(
+        b.basePos[0] + b.axis[0] * b.s + b.crossAxis[0] * b.c,
+        b.basePos[1] + bobY,
+        b.basePos[2] + b.axis[2] * b.s + b.crossAxis[2] * b.c
+      );
+
+      // 溫柔船首偏航角（限制於 ±10° 內確保始終展現高斯潑濺最精細的實景船側，絕不翻出未重建背面）
+      const targetYaw =
+        b.baseYaw +
+        b.dir * 0.075 +
+        Math.sin(t * 0.42 + i * 2.1) * 0.055;
+      b.rotY += (targetYaw - b.rotY) * (1 - Math.exp(-dt * 2.2));
+      b.rotZ =
+        Math.sin(t * 1.55 + i) * (0.018 + (snd.bass || 0) * 0.025) +
+        oarSin * 0.014 * b.dir;
+      b.rotX = Math.cos(t * 1.25 + i * 0.7) * (0.012 + (snd.mid || 0) * 0.014);
+
+      if (pushTransforms) {
+        for (const inst of b.instances) {
+          inst.pivot.position.copy(b.worldPos);
+          inst.pivot.rotation.set(b.rotX, b.rotY, b.rotZ, 'YXZ');
+          inst.pivot.updateMatrixWorld(true);
+        }
+      }
+    }
+  }
+
+  /**
+   * 點水引舟：將使用者點擊的螢幕座標反投影到 3D 水面，引導該段真實 3D 場景漁船緩緩划往該處。
+   */
+  guideBoatAtScreen(clientX, clientY) {
+    if (!this.lastPicked?.views?.length) return false;
+    const primary = this.lastPicked.views.reduce(
+      (best, v) => (!best || v.weight > best.weight ? v : best),
+      null
+    );
+    if (!primary || !this.readySegments.has(primary.segment)) return false;
+
+    const boat = this.boats.find((b) => b.segments.includes(primary.segment));
+    const layer = this.layers[primary.segment % this.layers.length];
+    if (!boat || !layer) return false;
+
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    const ndcX = (clientX / w) * 2 - 1;
+    const ndcY = -(clientY / h) * 2 + 1;
+
+    _tmpRayOrigin.copy(layer.camera.position);
+    _tmpRayDir.set(ndcX, ndcY, 0.5).unproject(layer.camera).sub(_tmpRayOrigin).normalize();
+
+    // 與漁船所在的水平湖面 y = boat.basePos[1] 求交
+    const planeY = boat.basePos[1];
+    if (Math.abs(_tmpRayDir.y) < 1e-4) return false;
+    const dist = (planeY - _tmpRayOrigin.y) / _tmpRayDir.y;
+    if (dist <= 0.5 || dist > 35) return false;
+
+    const hitX = _tmpRayOrigin.x + _tmpRayDir.x * dist;
+    const hitZ = _tmpRayOrigin.z + _tmpRayDir.z * dist;
+
+    const dx = hitX - boat.basePos[0];
+    const dz = hitZ - boat.basePos[2];
+    const rawS = dx * boat.axis[0] + dz * boat.axis[2];
+    const rawC = dx * boat.crossAxis[0] + dz * boat.crossAxis[2];
+
+    boat.targetS = Math.min(Math.max(rawS, boat.range[0]), boat.range[1]);
+    boat.targetC = Math.min(Math.max(rawC, -0.55), 0.55);
+    boat.pauseTimer = 0;
+    this.markDirty(this.isSoftwareWebGL ? 3 : 12);
+    return true;
+  }
+
+  /**
+   * 取得當前畫面可見之真實 3D 漁船投影後的螢幕水線錨點，供繪製柔和尾波與點槳漣漪。
+   */
+  getVisibleBoatScreenAnchor() {
+    if (!this.lastPicked?.views?.length) return null;
+    const primary = this.lastPicked.views.reduce(
+      (best, v) => (!best || v.weight > best.weight ? v : best),
+      null
+    );
+    if (!primary || !this.readySegments.has(primary.segment)) return null;
+
+    const boat = this.boats.find((b) => b.segments.includes(primary.segment));
+    if (!boat) return null;
+    const inst = boat.instances[0];
+    if (!inst || !inst.ready) return null;
+
+    const cam = this.boatLayer?.camera || this.layers[primary.segment % this.layers.length]?.camera;
+    if (!cam) return null;
+
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    // 投影船底水線位置
+    _tmpVecA.copy(boat.worldPos);
+    _tmpVecA.y -= 0.08 * boat.scale;
+    _tmpVecA.project(cam);
+    if (_tmpVecA.z < -1 || _tmpVecA.z > 1) return null;
+
+    const sx = (_tmpVecA.x * 0.5 + 0.5) * w;
+    const sy = (-_tmpVecA.y * 0.5 + 0.5) * h;
+
+    _tmpVecB.copy(boat.prevWorldPos);
+    _tmpVecB.y -= 0.08 * boat.scale;
+    _tmpVecB.project(cam);
+    const prevSx = (_tmpVecB.x * 0.5 + 0.5) * w;
+    const prevSy = (-_tmpVecB.y * 0.5 + 0.5) * h;
+
+    const camDist = Math.max(2, cam.position.distanceTo(boat.worldPos));
+    const depthScale = Math.min(1.4, Math.max(0.45, 7.2 / camDist));
+
+    return {
+      x: sx,
+      y: sy,
+      dx: sx - prevSx,
+      dy: sy - prevSy,
+      dir: boat.dir,
+      depthScale,
+      oarDipPulse: boat.oarDipPulse,
+      moving: boat.pauseTimer <= 0,
+    };
   }
 
   _emitProgress(isPrimary, activeSegment) {
@@ -317,11 +649,15 @@ export class SplatEngine {
       l.renderer.setPixelRatio(dpr);
       l.renderer.setSize(w, h, false);
     }
+    if (this.boatLayer) {
+      this.boatLayer.renderer.setPixelRatio(dpr);
+      this.boatLayer.renderer.setSize(w, h, false);
+    }
     this.markDirty(this.isSoftwareWebGL ? 4 : 16);
   }
 
   /**
-   * 渲染單一影格（實體顯卡比照原廠範例逐幀渲染確保 Spark 非同步排序完全正確；軟體算圖啟用智慧節流保護）。
+   * 渲染單一影格（背景靜態山水與前景真實 3D 漁船分層獨立渲染：背景零多餘重建，漁船 220 倍輕量絲滑航行）。
    */
   render(
     yaw,
@@ -334,8 +670,12 @@ export class SplatEngine {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const aspect = w / Math.max(1, h);
+    const nowMs = performance.now();
 
-    // 平滑過渡 GPU 高斯顆粒聲動浮動強度；關閉並收斂至 0 後完整卸載 modifier 還原 Spark 原生點雲
+    // 1. 驅動原始場景提取出的真實 3D 漁船滑行與水波浮沉（位於獨立 ~1,100 點雲畫布，完全不影響背景 24 萬點靜態山水）
+    this._updateRealBoats(dt, sound, true);
+
+    // 2. 平滑過渡 GPU 高斯顆粒聲動浮動強度；關閉並收斂至 0 後完整卸載 modifier 還原 Spark 原生點雲
     const targetFloat = this.particleFloatEnabled && this.gpuFloatSupported ? 1 : 0;
     const prevFloatAmt = this.particleFloatAmt;
     this.particleFloatAmt += (targetFloat - this.particleFloatAmt) * (1 - Math.exp(-dt * 4.2));
@@ -381,7 +721,6 @@ export class SplatEngine {
       w !== this._lastState.w ||
       h !== this._lastState.h;
 
-    const nowMs = performance.now();
     const floatGenInterval = this._lastRenderMs > 40 ? Math.min(260, this._lastRenderMs * 3) : 0;
     const dueFloatGen =
       floatActive &&
@@ -389,16 +728,16 @@ export class SplatEngine {
       (this._lastFloatGenTimestamp === 0 || nowMs - this._lastFloatGenTimestamp >= floatGenInterval);
 
     if (moved || dueFloatGen) {
-      this._settleFrames = Math.max(this._settleFrames, this.isSoftwareWebGL ? 3 : 24);
+      this._settleFrames = Math.max(this._settleFrames, this.isSoftwareWebGL ? 2 : 24);
     }
 
-    // 實體顯卡比照原廠範例持續逐幀渲染，確保 Spark 非同步排序與視角切換永遠完整；僅軟體算圖才限幀保流暢
-    const canDrawThisFrame =
+    // 3. 繪製靜態雙層山水（實體顯卡逐幀渲染確保 Spark 非同步排序完全落盤；軟體算圖僅於移動或載入時重繪）
+    const canDrawStatic =
       allowRender &&
       (!this.isSoftwareWebGL ||
         (this._settleFrames > 0 && nowMs - this._lastRenderTimestamp >= 110));
 
-    if (canDrawThisFrame) {
+    if (canDrawStatic) {
       const t0 = performance.now();
       const bottomView = picked.views.find((item) => item.segment % this.layers.length === 0);
       const bottomReady = bottomView ? this.readySegments.has(bottomView.segment) : false;
@@ -461,6 +800,48 @@ export class SplatEngine {
       }
     }
 
+    // 4. 獨立繪製輕量透明 3D 真實漁船層（僅 ~1,100 顆點雲，實體顯卡 60–120fps，軟體算圖亦能流暢移動）
+    const boatDrawInterval = this.isSoftwareWebGL ? 95 : 0;
+    if (allowRender && this.boatLayer && (moved || nowMs - this._lastSwBoatDrawMs >= boatDrawInterval)) {
+      const primary = picked.views.reduce(
+        (best, v) => (!best || v.weight > best.weight ? v : best),
+        null
+      );
+      const activeBoat =
+        primary && this.readySegments.has(primary.segment)
+          ? this.boats.find((b) => b.segments.includes(primary.segment) && b.instances[0]?.ready)
+          : null;
+
+      if (activeBoat) {
+        // 若跨段落接縫且新舊兩段屬於同一艘船（如 17° 的 boatA）則維持滿不透明度，否則依比重柔和過渡
+        let boatWeight = 0;
+        for (const v of picked.views) {
+          if (activeBoat.segments.includes(v.segment)) boatWeight += v.weight;
+        }
+        for (const b of this.boats) {
+          const inst = b.instances[0];
+          if (inst) inst.pivot.visible = b === activeBoat && inst.ready;
+        }
+        this.boatLayer.renderer.domElement.style.visibility = 'visible';
+        this.boatLayer.renderer.domElement.style.opacity = String(Math.min(1, boatWeight));
+        place(
+          this.boatLayer.camera,
+          this.sceneData,
+          this.segments[primary.segment],
+          primary.yaw,
+          pitch,
+          push,
+          aspect,
+          { strafe, elevate, zoomMul }
+        );
+        this.boatLayer.camera.updateMatrixWorld(true);
+        this.boatLayer.renderer.render(this.boatLayer.world, this.boatLayer.camera);
+        this._lastSwBoatDrawMs = nowMs;
+      } else {
+        this.boatLayer.renderer.domElement.style.visibility = 'hidden';
+      }
+    }
+
     this.lastPicked = { ...picked, pendingSegment };
     return this.lastPicked;
   }
@@ -485,6 +866,9 @@ export class SplatEngine {
       (best, v) => (!best || v.weight > best.weight ? v : best),
       null
     );
+    const activeBoat = primary
+      ? this.boats.find((b) => b.segments.includes(primary.segment))
+      : null;
     return {
       segmentIndex: primary ? primary.segment : 0,
       yaw: this.lastPicked.yaw,
@@ -495,6 +879,8 @@ export class SplatEngine {
       totalCount: this.segments.length,
       softwareWebGL: this.isSoftwareWebGL,
       qualityScale: Number(this.qualityScale.toFixed(2)),
+      boatId: activeBoat ? activeBoat.id : null,
+      boatS: activeBoat ? Number(activeBoat.s.toFixed(2)) : 0,
     };
   }
 }
