@@ -1901,30 +1901,41 @@ export class InkAtmosphere {
         pt.y += (aimY - pt.y) * pull;
       }
 
-      const alpha = (pt.isLight ? 0.74 : 0.82) * postFade * (0.45 + Math.sin(localP * Math.PI * 0.85) * 0.55);
+      const alpha = (pt.isLight ? 0.56 : 0.62) * postFade * (0.4 + Math.sin(localP * Math.PI * 0.85) * 0.6);
       if (alpha < 0.02) continue;
 
-      const col = pt.isLight
-        ? `rgba(${Math.min(255, mr + 18)},${Math.min(255, mg + 18)},${Math.min(255, mb + 18)},${alpha.toFixed(3)})`
-        : `rgba(${ir},${ig},${ib},${alpha.toFixed(3)})`;
+      const rgb = pt.isLight
+        ? `${Math.min(255, mr + 18)},${Math.min(255, mg + 18)},${Math.min(255, mb + 18)}`
+        : `${ir},${ig},${ib}`;
 
-      // 以速度方向拉出短飛白筆觸拖絲，呈現水墨流動感
+      // 柔和漸淡的飛白墨羽拖絲（限制最大長度並使用漸層消隱，絕不產生生硬直線條或雜亂圓點）
       const dx = pt.x - pt.prevX;
       const dy = pt.y - pt.prevY;
       const spd = Math.hypot(dx, dy);
-      if (spd > 1.8) {
-        ctx.strokeStyle = col;
-        ctx.lineWidth = pt.size * 0.78;
+      if (spd > 1.4) {
+        const tailLen = Math.min(20, spd * 1.15);
+        const ux = dx / spd;
+        const uy = dy / spd;
+        const tx = pt.x - ux * tailLen;
+        const ty = pt.y - uy * tailLen;
+        const grad = ctx.createLinearGradient(pt.x, pt.y, tx, ty);
+        grad.addColorStop(0, `rgba(${rgb},${(alpha * 0.72).toFixed(3)})`);
+        grad.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(0.9, pt.size * 0.62);
         ctx.beginPath();
-        ctx.moveTo(pt.prevX - dx * 0.5, pt.prevY - dy * 0.5);
+        ctx.moveTo(tx, ty);
         ctx.lineTo(pt.x, pt.y);
         ctx.stroke();
-      } else {
-        ctx.fillStyle = col;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size * 0.58, 0, Math.PI * 2);
-        ctx.fill();
       }
+      const puffR = pt.size * 1.15;
+      const rg = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, puffR);
+      rg.addColorStop(0, `rgba(${rgb},${(alpha * 0.65).toFixed(3)})`);
+      rg.addColorStop(1, `rgba(${rgb},0)`);
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, puffR, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     ctx.restore();
