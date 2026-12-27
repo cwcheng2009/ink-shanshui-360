@@ -212,18 +212,30 @@ function setFreeWalk(enabled, silent = false) {
   }
 }
 
-function setParticleFloatMode(enabled, silent = false) {
+async function setParticleFloatMode(enabled, silent = false) {
   particleFloat = Boolean(enabled);
   engine.setParticleFloat(particleFloat);
   atmosphere.setSoundMotesEnabled(particleFloat);
   btnParticles.classList.toggle('active', particleFloat);
   btnParticles.setAttribute('aria-pressed', String(particleFloat));
-  if (!silent) {
-    showToast(
-      particleFloat
-        ? '聲動浮粒已啟・3D 山水顆粒子隨配樂與人聲浮動'
-        : '已關閉聲動浮粒・山水收束回清晰畫卷'
-    );
+
+  if (particleFloat) {
+    let micReady = audio.micActive;
+    if (!micReady && !silent) {
+      const res = await audio.enableMic();
+      micReady = Boolean(res.active);
+      btnMic.classList.toggle('mic-live', micReady);
+    }
+    if (!silent) {
+      showToast(
+        micReady
+          ? '山水聲擾已啟・對麥克風發聲或吹氣，整幅山水即化粒擾動（背景音樂不影響）'
+          : '山水聲擾已啟・請允許麥克風權限（或點「聆風」）以聲音擾動整幅山水',
+        4200
+      );
+    }
+  } else if (!silent) {
+    showToast('已關閉山水聲擾・山巒建築回復靜謐清晰');
   }
 }
 
@@ -590,9 +602,14 @@ btnMic.addEventListener('click', async () => {
   if (result.error) {
     showToast(result.error, 4000);
   } else if (result.active) {
-    showToast('聆風已啟・輕吹或低吟可撥雲起漪、喚鯤化鵬', 3600);
+    showToast(
+      particleFloat
+        ? '聆風已啟・麥克風聲音將擾動水波、煙霧與整幅山水粒子'
+        : '聆風已啟・對麥克風發聲或吹氣可擾動水波與煙霧（背景音樂不影響）',
+      4000
+    );
   } else {
-    showToast('已關閉麥克風聆風');
+    showToast('已關閉麥克風聆風・水波與煙霧回歸平靜');
   }
 });
 
@@ -743,7 +760,7 @@ function tick(now) {
   // 8. 繪製 WebGL GPU 流體真煙＋立體液態水波，再疊加精細水墨筆觸（飛瀑、行舟、鯤鵬、浮粒）
   if (hasEntered) {
     if (params.get('soundtest') === '1' && !audio._testPulse) {
-      audio.injectTestSound(0.82, 60000);
+      audio.injectTestSound(0.82, 300000);
     }
     const boatAnchor = engine.getVisibleBoatScreenAnchor();
     if (boatAnchor?.oarDipPulse && boatAnchor.x > 0 && boatAnchor.x < window.innerWidth) {
@@ -819,7 +836,7 @@ function tick(now) {
       bgmTime: audioState.bgmTime,
     };
     if (debugBar.classList.contains('open')) {
-      debugBar.textContent = `${freeWalk ? '自由入景' : '畫卷'} | yaw ${info.yaw.toFixed(1)}° | push ${renderPush.toFixed(2)} | snd ${(audioState.level * 100).toFixed(0)}%(${audioState.source}) | mist ${(info.mist * 100).toFixed(0)}% | ${currentFps} fps`;
+      debugBar.textContent = `${freeWalk ? '自由入景' : '畫卷'} | yaw ${info.yaw.toFixed(1)}° | push ${renderPush.toFixed(2)} | mic ${(audioState.level * 100).toFixed(0)}%(${audioState.source}) | mist ${(info.mist * 100).toFixed(0)}% | ${currentFps} fps`;
     }
   }
 

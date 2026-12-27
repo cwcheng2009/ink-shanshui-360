@@ -638,8 +638,9 @@ export class InkAtmosphere {
       const py = m.y * h;
       const r = m.size * m.depth * (0.58 + band * 0.65 + snd.bass * 0.32);
       const envY = Math.sin(clamp(m.y, 0, 1) * Math.PI);
-      const a = clamp((0.18 + band * 0.46 + snd.level * 0.22) * envY * this.soundMotesFade, 0, 0.72);
-      if (a < 0.02) continue;
+      const soundGate = clamp(snd.level * 2.4 + band * 1.4, 0, 1);
+      const a = clamp((0.04 + band * 0.56 + snd.level * 0.38) * soundGate * envY * this.soundMotesFade, 0, 0.78);
+      if (a < 0.015) continue;
 
       const rgb =
         m.tone === 'light'

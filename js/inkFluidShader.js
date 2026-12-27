@@ -103,11 +103,11 @@ float waterHeight(vec2 wp, float t, float energy) {
     sin(dB * (freq * 1.12) - t * (3.5 + uMid * 2.2)) * exp(-dB * 0.42) +
     sin(dC * (freq * 0.88) - t * (2.9 + uBass * 2.0)) * exp(-dC * 0.48);
 
-  float baseWaves = (w1 * 0.28 + w2 * 0.26 + w3 * 0.22 + w4 * 0.18) * (0.38 + uBass * 0.85);
-  float organicRipple = (turb - 0.5) * (0.95 + uMid * 1.25 + uHigh * 0.75);
-  float soundInterf = cymatic * (0.22 + uSoundLevel * 0.72 + uBass * 0.45 + uGust * 0.35);
+  float baseWaves = (w1 * 0.28 + w2 * 0.26 + w3 * 0.22 + w4 * 0.18) * (0.32 + uBass * 1.15);
+  float organicRipple = (turb - 0.5) * (0.85 + uMid * 1.65 + uHigh * 1.1);
+  float soundInterf = cymatic * (uSoundLevel * 1.28 + uBass * 0.78 + uGust * 0.58);
 
-  return (baseWaves + organicRipple + soundInterf) * (0.45 + energy * 0.85);
+  return (baseWaves + organicRipple + soundInterf) * (0.4 + energy * 1.05);
 }
 
 void main() {
@@ -119,7 +119,7 @@ void main() {
   float alpha = 0.0;
 
   // ==========================================================
-  // A. 透視 3D 液態水波紋理（畫面下半湖面，隨聲音產生有機碎波與墨韻）
+  // A. 透視 3D 液態水波紋理（畫面下半湖面；僅受麥克風聲音擾動，無聲時平靜如鏡）
   // ==========================================================
   float waterMask = smoothstep(0.545, 0.635, suv.y);
   if (waterMask > 0.002) {
@@ -127,8 +127,8 @@ void main() {
     float perspZ = 0.44 / wy; // 遠岸密、近岸寬的真實透視水面深度
     vec2 wp = vec2((suv.x - 0.5) * aspect * perspZ - uYawScroll * 2.6, perspZ * 1.12);
 
-    float sndEnergy = clamp(uSoundLevel * 1.15 + uGust * 0.3, 0.0, 1.35);
-    float tw = uTime * (0.75 + sndEnergy * 0.65);
+    float sndEnergy = clamp(uSoundLevel * 1.35 + uGust * 0.42, 0.0, 1.65);
+    float tw = uTime * (0.68 + sndEnergy * 0.95);
 
     // 計算高度場與空間梯度（法線偏移）
     vec2 eps = vec2(0.06, 0.0);
@@ -136,7 +136,7 @@ void main() {
     float hx = waterHeight(wp + eps.xy, tw, sndEnergy);
     float hz = waterHeight(wp + eps.yx, tw, sndEnergy);
 
-    // 疊加點擊／聲波激發的物理擴散液態波環
+    // 疊加點擊／麥克風聲波激發的物理擴散液態波環
     float ripGradX = 0.0;
     float ripGradY = 0.0;
     for (int i = 0; i < 6; i++) {
@@ -151,33 +151,33 @@ void main() {
         float ringEnv = exp(-pow((dist - radius) * 14.0, 2.0)) * exp(-rp.z * 0.72) * rp.w;
         float waveSlope = cos((dist - radius) * 44.0) * ringEnv;
         vec2 dir = dv / max(0.002, dist);
-        ripGradX += dir.x * waveSlope * 1.35;
-        ripGradY += dir.y * waveSlope * 1.35;
+        ripGradX += dir.x * waveSlope * 1.55;
+        ripGradY += dir.y * waveSlope * 1.55;
       }
     }
 
-    float gx = (hx - h0) * 1.9 + ripGradX;
-    float gz = (hz - h0) * 2.2 + ripGradY;
+    float gx = (hx - h0) * 2.0 + ripGradX;
+    float gz = (hz - h0) * 2.35 + ripGradY;
 
-    // 遠近衰減：靠近岸邊細膩微光，近岸水波立體溫潤
+    // 遠近衰減：無聲時僅保微弱湖面波光，麥克風發聲時湧現鮮明立體水紋
     float nearWeight = smoothstep(0.55, 0.92, suv.y);
-    float activeVis = (0.14 + sndEnergy * 0.82) * waterMask;
+    float activeVis = (0.1 + sndEnergy * 0.98) * waterMask;
 
     // 碎波波峰宣白水光（有機斑駁亮點，絕非連續直條）
     float patchMod = fbm3(wp * 0.65 + vec2(tw * 0.15, -tw * 0.12));
     float crestLight = smoothstep(0.16, 0.68, gz * 0.85 + gx * 0.42) * (0.45 + patchMod * 0.85);
-    float sparkle = pow(clamp(gz * 0.95 + gx * 0.35, 0.0, 1.0), 2.4) * (0.35 + uHigh * 0.95);
+    float sparkle = pow(clamp(gz * 0.95 + gx * 0.35, 0.0, 1.0), 2.4) * (0.3 + uHigh * 1.15);
     // 波谷淡墨暗紋（勾勒出水的液態厚度與流動感）
     float troughInk = smoothstep(0.14, 0.66, -gz * 0.82 - gx * 0.38) * (0.45 + (1.0 - patchMod) * 0.75);
 
     vec3 lightCol = min(vec3(1.0), uMistColor + vec3(0.09));
     vec3 inkCol = uInkColor;
 
-    float lightAlpha = (crestLight * 0.26 + sparkle * 0.28) * activeVis * (0.55 + nearWeight * 0.55);
-    float inkAlpha = troughInk * 0.22 * activeVis * (0.45 + nearWeight * 0.6);
+    float lightAlpha = (crestLight * 0.28 + sparkle * 0.3) * activeVis * (0.55 + nearWeight * 0.55);
+    float inkAlpha = troughInk * 0.24 * activeVis * (0.45 + nearWeight * 0.6);
 
     // 預乘混合水光與墨谷
-    float wTotalA = clamp(lightAlpha + inkAlpha, 0.0, 0.52);
+    float wTotalA = clamp(lightAlpha + inkAlpha, 0.0, 0.58);
     vec3 wCol = (lightCol * lightAlpha + inkCol * inkAlpha) / max(0.0001, lightAlpha + inkAlpha);
 
     col = wCol;
@@ -185,7 +185,7 @@ void main() {
   }
 
   // ==========================================================
-  // B. 真煙流體變化的水墨煙嵐（雙層 Domain-Warped Curl FBM）
+  // B. 真煙流體變化的水墨煙嵐（雙層 Domain-Warped Curl FBM；僅受麥克風聲音捲動）
   // ==========================================================
   // 座標隨 360° yaw 產生視差，並讓煙氣緩緩向上蒸騰流動
   vec2 sp = vec2(suv.x * aspect * 1.42 - uYawScroll * 0.72, suv.y * 1.55);
@@ -198,28 +198,28 @@ void main() {
   sp -= uPointerVel * ptrInf * 0.65;
   sp += vec2(-toPtr.y, toPtr.x) * ptrInf * 0.55;
 
-  float tSmoke = uTime * (0.14 + uSoundLevel * 0.16 + uGust * 0.08);
+  float tSmoke = uTime * (0.12 + uSoundLevel * 0.36 + uGust * 0.18);
   // 第一層流場 q：塑造煙霧大股蜿蜒走勢
   vec2 q = vec2(
     fbm4(sp + vec2(tSmoke * 0.45, tSmoke * 0.32)),
     fbm4(sp + vec2(5.2 - tSmoke * 0.28, 1.3 + tSmoke * 0.56))
   );
 
-  // 第二層流場 r：由中／高頻聲音加強捲曲度，讓煙縷真正像焚香與山嵐般盤旋變化
-  float curlGain = 1.45 + uMid * 1.05 + uHigh * 0.72 + uGust * 0.75;
+  // 第二層流場 r：由麥克風中／高頻加強捲曲度，吹氣或說話時煙縷劇烈翻湧盤旋
+  float curlGain = 1.42 + uMid * 1.7 + uHigh * 1.2 + uGust * 1.1;
   vec2 r = vec2(
     fbm4(sp + curlGain * q + vec2(1.7 + tSmoke * 0.36, 9.2 + tSmoke * 0.68)),
     fbm4(sp + curlGain * q + vec2(8.3 - tSmoke * 0.31, 2.8 + tSmoke * 0.78))
   );
 
   // 最終煙霧密度場 f：隨低頻向上蒸騰翻湧
-  float riseSpeed = tSmoke * (0.58 + uBass * 0.85);
-  float f = fbm4(sp + (1.35 + uBass * 0.95) * r + vec2(0.0, riseSpeed));
+  float riseSpeed = tSmoke * (0.52 + uBass * 1.45);
+  float f = fbm4(sp + (1.35 + uBass * 1.35) * r + vec2(0.0, riseSpeed));
 
   // 雕塑出有絲縷感、邊緣如真煙羽化消散的密度曲線（高對比纖細煙絲＋柔厚雲團）
   float smokeCore = smoothstep(0.36, 0.82, f);
   float smokeWisps = smoothstep(0.46, 0.86, length(r) * 0.72 + f * 0.38);
-  float smokeDensity = mix(smokeCore, smokeWisps, 0.45 + uHigh * 0.35);
+  float smokeDensity = mix(smokeCore, smokeWisps, 0.45 + uHigh * 0.4);
 
   // 撥煙處讓煙霧真實散開露出後方山水
   smokeDensity *= (1.0 - ptrInf * 0.72);
@@ -228,7 +228,7 @@ void main() {
   float valleyBand = smoothstep(0.06, 0.34, suv.y) * (1.0 - smoothstep(0.64, 0.95, suv.y));
   float seamMask = mix(valleyBand, 1.0, clamp(uSeamMist * 1.15, 0.0, 1.0));
 
-  float soundSmokeBoost = uSoundLevel * 0.36 + uBass * 0.24 + uGust * 0.16;
+  float soundSmokeBoost = uSoundLevel * 0.54 + uBass * 0.36 + uGust * 0.25;
   float smokeAlpha = smokeDensity * seamMask * (uAmbientMist + soundSmokeBoost + uSeamMist * 0.85);
 
   // 360° 段落交界補一層柔和羽化霧底，確保高霧量接縫不留痕跡
@@ -438,14 +438,14 @@ export class InkFluidShader {
     }
     this.acousticGust *= Math.exp(-dt * 2.0);
 
-    // 聲音突波自動於湖面激起物理液態擴散波環
+    // 麥克風聲音突波自動於湖面激起物理液態擴散波環（無聲時不觸發）
     this.soundRippleCooldown = Math.max(0, this.soundRippleCooldown - dt);
-    const trig = Math.max(snd.peak, (snd.micPeak || 0) * 1.3);
-    if ((trig > 0.16 || snd.level > 0.5) && this.soundRippleCooldown <= 0) {
-      const rx = window.innerWidth * (0.18 + Math.random() * 0.64);
-      const ry = window.innerHeight * (0.61 + Math.random() * 0.3);
-      this.addLiquidRipple(rx, ry, 0.65 + snd.bass * 0.75 + trig * 0.45);
-      this.soundRippleCooldown = snd.level > 0.55 ? 0.38 : 0.62;
+    const trig = Math.max(snd.peak, (snd.micPeak || 0) * 1.35);
+    if ((trig > 0.09 || snd.level > 0.16) && this.soundRippleCooldown <= 0) {
+      const rx = window.innerWidth * (0.16 + Math.random() * 0.68);
+      const ry = window.innerHeight * (0.60 + Math.random() * 0.31);
+      this.addLiquidRipple(rx, ry, 0.72 + snd.bass * 0.95 + trig * 0.55);
+      this.soundRippleCooldown = snd.level > 0.45 ? 0.22 : 0.36;
     }
 
     // 衰減撥煙速度與能量

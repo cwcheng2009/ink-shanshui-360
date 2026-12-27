@@ -171,25 +171,30 @@ export class SplatEngine {
           },
           statements: ({ inputs, outputs }) => [
             `${outputs.gsplat} = ${inputs.gsplat};`,
-            `if (isGsplatActive(${outputs.gsplat}.flags) && ${inputs.amt} > 0.001) {`,
+            // 僅於有麥克風聲音能量時產生整幅山水顆粒擾動；安靜時 effAmt = 0，建築與山巒維持 100% 清晰完整
+            `float soundDrive = clamp(${inputs.lvl} * 1.45 + ${inputs.bass} * 0.95 + ${inputs.high} * 0.65, 0.0, 1.85);`,
+            `float effAmt = ${inputs.amt} * soundDrive;`,
+            `if (isGsplatActive(${outputs.gsplat}.flags) && effAmt > 0.004) {`,
             `  vec3 p = ${inputs.gsplat}.center;`,
-            `  float alpha = ${inputs.gsplat}.rgba.a;`,
-            `  float luma = dot(${inputs.gsplat}.rgba.rgb, vec3(0.299, 0.587, 0.114));`,
-            // 保護實心深瓦屋頂與粉牆結構（高不透明度／深色建築僅極微柔順呼吸；半透煙嵐、水光、花瓣與遠山才輕盈浮升）
-            `  float mistiness = clamp((0.88 - alpha) * 1.45, 0.0, 1.0);`,
-            `  float softness = clamp(mistiness * 0.72 + smoothstep(0.52, 0.92, luma) * 0.42, 0.06, 1.0);`,
-            `  float energy = 0.24 + ${inputs.lvl} * 0.95 + ${inputs.bass} * 0.65;`,
-            `  float amp = ${inputs.amt} * energy * (0.01 + softness * 0.085);`,
-            `  float phase = ${inputs.t} * (1.15 + ${inputs.high} * 1.55);`,
-            // 空間連續低頻流場（絕不使用逐顆粒隨機雜訊，避免屋瓦碎裂變形；OpenCV 座標負 y 朝天空上升）
-            `  vec3 flow = vec3(`,
-            `    sin(phase + p.y * 0.42 + p.z * 0.24) * 0.72,`,
-            `    -(0.32 + 0.68 * sin(phase * 0.78 + p.x * 0.34 + p.z * 0.22)) * 1.22,`,
-            `    cos(phase * 0.85 + p.x * 0.28 - p.y * 0.31) * 0.6`,
+            `  float h = fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);`,
+            `  float h2 = fract(h * 19.371 + 0.17);`,
+            `  float phase = ${inputs.t} * (1.45 + ${inputs.high} * 2.4);`,
+            // 1) 整幅山水連綿聲浪波動（OpenCV 負 y 代表向天空升起）
+            `  vec3 wave = vec3(`,
+            `    sin(phase + p.y * 0.45 + p.z * 0.28) * 0.85,`,
+            `    -(0.35 + 0.65 * sin(phase * 0.82 + p.x * 0.36 + p.z * 0.24)) * 1.25,`,
+            `    cos(phase * 0.9 + p.x * 0.32 - p.y * 0.28) * 0.72`,
             `  );`,
-            `  ${outputs.gsplat}.center = p + flow * amp;`,
-            `  float scPulse = 1.0 - ${inputs.amt} * softness * (0.08 + ${inputs.lvl} * 0.1) * (0.5 + 0.5 * sin(phase + p.x * 0.5));`,
-            `  ${outputs.gsplat}.scales = ${inputs.gsplat}.scales * max(0.84, scPulse);`,
+            // 2) 顆粒子微擾飛散（發聲時山水化為靈動墨粒浮動，聲止即絲滑凝結回清晰畫卷）
+            `  vec3 scatter = vec3(`,
+            `    sin(phase * 1.35 + h * 6.28318) * 0.72,`,
+            `    -(abs(sin(phase * 0.95 + h2 * 6.28318)) * 1.15),`,
+            `    cos(phase * 1.25 + h * 6.28318) * 0.65`,
+            `  );`,
+            `  float amp = effAmt * (0.045 + h * 0.22);`,
+            `  ${outputs.gsplat}.center = p + (wave * 0.58 + scatter * 0.42) * amp;`,
+            `  float scPulse = 1.0 - clamp(effAmt, 0.0, 1.2) * (0.18 + 0.26 * h);`,
+            `  ${outputs.gsplat}.scales = ${inputs.gsplat}.scales * max(0.48, scPulse);`,
             `}`,
           ],
         });
@@ -204,12 +209,32 @@ export class SplatEngine {
     for (const layer of this.layers) {
       if (!attach) {
         layer.floatUniforms.amt.value = 0;
+        layer.floatUniforms.lvl.value = 0;
+        layer.floatUniforms.bass.value = 0;
+        layer.floatUniforms.high.value = 0;
       }
       for (const k in layer.meshes) {
         const mesh = layer.meshes[k];
         mesh.objectModifier = attach ? this._createSoundFloatModifier(layer.floatUniforms) : undefined;
         mesh.updateGenerator();
         mesh.updateVersion();
+      }
+    }
+    if (this.boatLayer?.floatUniforms) {
+      if (!attach) {
+        this.boatLayer.floatUniforms.amt.value = 0;
+        this.boatLayer.floatUniforms.lvl.value = 0;
+        this.boatLayer.floatUniforms.bass.value = 0;
+        this.boatLayer.floatUniforms.high.value = 0;
+      }
+      for (const b of this.boats) {
+        for (const inst of b.instances) {
+          inst.mesh.objectModifier = attach
+            ? this._createSoundFloatModifier(this.boatLayer.floatUniforms)
+            : undefined;
+          inst.mesh.updateGenerator();
+          inst.mesh.updateVersion();
+        }
       }
     }
     this.markDirty(this.isSoftwareWebGL ? 3 : 12);
@@ -318,6 +343,7 @@ export class SplatEngine {
       world: boatWorld,
       spark: boatSpark,
       camera: new THREE.PerspectiveCamera(),
+      floatUniforms: this._createLayerFloatUniforms(),
     };
 
     this.resize();
@@ -675,30 +701,40 @@ export class SplatEngine {
     // 1. 驅動原始場景提取出的真實 3D 漁船滑行與水波浮沉（位於獨立 ~1,100 點雲畫布，完全不影響背景 24 萬點靜態山水）
     this._updateRealBoats(dt, sound, true);
 
-    // 2. 平滑過渡 GPU 高斯顆粒聲動浮動強度；關閉並收斂至 0 後完整卸載 modifier 還原 Spark 原生點雲
+    // 2. 平滑過渡「整幅山水聲擾粒子」強度；安靜時不耗費重建，發聲時整幅 3D 山水化粒擾動，聲止或關閉時完整歸位
     const targetFloat = this.particleFloatEnabled && this.gpuFloatSupported ? 1 : 0;
     const prevFloatAmt = this.particleFloatAmt;
-    this.particleFloatAmt += (targetFloat - this.particleFloatAmt) * (1 - Math.exp(-dt * 4.2));
+    this.particleFloatAmt += (targetFloat - this.particleFloatAmt) * (1 - Math.exp(-dt * 4.5));
     if (Math.abs(this.particleFloatAmt - targetFloat) < 0.002) {
       this.particleFloatAmt = targetFloat;
     }
 
+    const snd = sound || { level: 0, bass: 0, high: 0 };
+    const soundDrive = Math.min(1.85, (snd.level || 0) * 1.45 + (snd.bass || 0) * 0.95 + (snd.high || 0) * 0.65);
+    const prevSoundDrive = this._prevFloatDrive || 0;
+    this._prevFloatDrive = soundDrive;
+
     const floatActive = this.gpuFloatSupported && (this.particleFloatAmt > 0.001 || prevFloatAmt > 0.001);
+    const soundMovedSplats =
+      floatActive &&
+      (soundDrive > 0.006 || prevSoundDrive > 0.006 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.001);
+
     if (floatActive) {
       if (!this._modifiersAttached) {
         this._syncMeshFloatModifiers(true);
       }
-      const snd = sound || { level: 0, bass: 0, high: 0 };
-      this._floatClock += dt * (1 + snd.level * 0.9);
-      for (const l of this.layers) {
-        l.floatUniforms.amt.value = this.particleFloatAmt;
-        l.floatUniforms.lvl.value = snd.level || 0;
-        l.floatUniforms.bass.value = snd.bass || 0;
-        l.floatUniforms.high.value = snd.high || 0;
-        l.floatUniforms.t.value = this._floatClock;
-      }
+      this._floatClock += dt * (1.0 + (snd.level || 0) * 1.35);
+      const syncUniforms = (u) => {
+        u.amt.value = this.particleFloatAmt;
+        u.lvl.value = snd.level || 0;
+        u.bass.value = snd.bass || 0;
+        u.high.value = snd.high || 0;
+        u.t.value = this._floatClock;
+      };
+      for (const l of this.layers) syncUniforms(l.floatUniforms);
+      if (this.boatLayer?.floatUniforms) syncUniforms(this.boatLayer.floatUniforms);
     } else if (this._modifiersAttached) {
-      // 完全收束回 0：卸除 GPU objectModifier 並立刻重生成，確保屋頂建築 100% 回復原始精度
+      // 完全收束回 0：卸除 GPU objectModifier 並立刻重生成，確保整幅山水與屋頂 100% 回復原始精度
       this._syncMeshFloatModifiers(false);
     }
 
@@ -721,9 +757,9 @@ export class SplatEngine {
       w !== this._lastState.w ||
       h !== this._lastState.h;
 
-    const floatGenInterval = this._lastRenderMs > 40 ? Math.min(260, this._lastRenderMs * 3) : 0;
+    const floatGenInterval = this._lastRenderMs > 40 ? Math.min(240, this._lastRenderMs * 2.8) : 0;
     const dueFloatGen =
-      floatActive &&
+      soundMovedSplats &&
       this._modifiersAttached &&
       (this._lastFloatGenTimestamp === 0 || nowMs - this._lastFloatGenTimestamp >= floatGenInterval);
 
@@ -780,11 +816,17 @@ export class SplatEngine {
       if (this._settleFrames > 0) this._settleFrames--;
       this._lastState = { yaw, pitch, push, strafe, elevate, zoomMul, w, h };
 
-      // 若實體裝置跑 GPU 顆粒重排過慢，立刻完整卸除 modifier 並重新生成原生點雲，絕不讓變形屋頂殘留在畫面中
-      if (dueFloatGen && renderMs > 90) {
-        this.particleFloatAmt = 0;
-        this.gpuFloatSupported = false;
-        this._syncMeshFloatModifiers(false);
+      // 若實體裝置連續 3 幀跑 GPU 顆粒重排過慢，立刻完整卸除 modifier 並重新生成原生點雲，絕不讓變形殘留在畫面中
+      if (dueFloatGen && renderMs > 125) {
+        this._slowFloatStreak = (this._slowFloatStreak || 0) + 1;
+        if (this._slowFloatStreak >= 3) {
+          this.particleFloatAmt = 0;
+          this.gpuFloatSupported = false;
+          this._slowFloatStreak = 0;
+          this._syncMeshFloatModifiers(false);
+        }
+      } else {
+        this._slowFloatStreak = 0;
       }
 
       // 動態解析度保護：若持續單幀耗時過長，自動適度調降畫素比維持互動流暢
@@ -820,7 +862,13 @@ export class SplatEngine {
         }
         for (const b of this.boats) {
           const inst = b.instances[0];
-          if (inst) inst.pivot.visible = b === activeBoat && inst.ready;
+          if (inst) {
+            const isVis = b === activeBoat && inst.ready;
+            inst.pivot.visible = isVis;
+            if (isVis && dueFloatGen) {
+              inst.mesh.updateVersion();
+            }
+          }
         }
         this.boatLayer.renderer.domElement.style.visibility = 'visible';
         this.boatLayer.renderer.domElement.style.opacity = String(Math.min(1, boatWeight));
