@@ -2,6 +2,7 @@
 import { SplatEngine } from './splatEngine.js';
 import { AudioEngine } from './audioEngine.js';
 import { InkAtmosphere, SEASONS } from './inkAtmosphere.js';
+import { InkFluidShader } from './inkFluidShader.js';
 import { clamp, normalizeCompassAngle, shortestAngleDelta } from './camera.js';
 
 const params = new URLSearchParams(location.search);
@@ -30,6 +31,7 @@ const MODE_LIMITS = {
 
 // DOM 元素
 const stageWrap = document.getElementById('stage-wrap');
+const fluidCanvas = document.getElementById('fluid-canvas');
 const atmosphereCanvas = document.getElementById('atmosphere');
 const gestureLayer = document.getElementById('gesture-layer');
 const splash = document.getElementById('splash');
@@ -123,8 +125,10 @@ if (params.get('debug') === '1') {
 
 // 核心子系統
 const audio = new AudioEngine('./assets/audio/bgm.m4a');
+const fluid = new InkFluidShader(fluidCanvas);
 const atmosphere = new InkAtmosphere(atmosphereCanvas);
 
+let currentSeasonId = 'misty';
 let hasEntered = false;
 let autoRoam = false;
 let freeWalk = false;
@@ -226,6 +230,7 @@ function setParticleFloatMode(enabled, silent = false) {
 function applySeason(seasonId, silent = false) {
   const cfg = SEASONS[seasonId];
   if (!cfg) return;
+  currentSeasonId = seasonId;
   atmosphere.setSeason(seasonId);
   stageWrap.style.filter = cfg.cssFilter;
   seasonBtnLabel.textContent = cfg.name;
@@ -340,12 +345,10 @@ gestureLayer.addEventListener('pointermove', (e) => {
 
   if (!pointers.has(e.pointerId)) {
     if (e.pointerType === 'mouse' && lastHoverX !== null) {
-      atmosphere.addPointerSweep(
-        e.clientX,
-        e.clientY,
-        (e.clientX - lastHoverX) * 0.7,
-        (e.clientY - lastHoverY) * 0.7
-      );
+      const vx = (e.clientX - lastHoverX) * 0.7;
+      const vy = (e.clientY - lastHoverY) * 0.7;
+      atmosphere.addPointerSweep(e.clientX, e.clientY, vx, vy);
+      fluid.addPointerSweep(e.clientX, e.clientY, vx, vy);
     }
     lastHoverX = e.clientX;
     lastHoverY = e.clientY;
@@ -358,6 +361,7 @@ gestureLayer.addEventListener('pointermove', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
   atmosphere.addPointerSweep(e.clientX, e.clientY, dx * 1.15, dy * 1.15);
+  fluid.addPointerSweep(e.clientX, e.clientY, dx * 1.15, dy * 1.15);
 
   if (tapCandidate && tapCandidate.id === e.pointerId) {
     if (Math.hypot(e.clientX - tapCandidate.startX, e.clientY - tapCandidate.startY) > 9) {
@@ -393,6 +397,9 @@ function handlePointerEnd(e) {
     const elapsed = performance.now() - tapCandidate.startTime;
     if (!tapCandidate.moved && elapsed < 380) {
       atmosphere.handleTap(e.clientX, e.clientY);
+      if (e.clientY > window.innerHeight * 0.48) {
+        fluid.addLiquidRipple(e.clientX, e.clientY, 1.25);
+      }
       dismissHint();
     }
     tapCandidate = null;
@@ -616,6 +623,7 @@ landmarkBtns.forEach((btn) => {
 
 window.addEventListener('resize', () => {
   engine.resize();
+  fluid.resize();
   atmosphere.resize();
 });
 
@@ -731,11 +739,19 @@ function tick(now) {
     sound: audioState,
   });
 
-  // 8. 繪製水墨雲霧、聲動水波紋路、水面漣漪、四時粒子與鯤鵬（入畫後全速運轉）
+  // 8. 繪製 WebGL GPU 流體真煙＋立體液態水波，再疊加精細水墨筆觸（飛瀑、行舟、鯤鵬、浮粒）
   if (hasEntered) {
     if (params.get('soundtest') === '1' && !audio._testPulse) {
       audio.injectTestSound(0.82, 60000);
     }
+    fluid.updateAndRender({
+      dt,
+      yaw: picked.yaw,
+      seamMist: picked.mist,
+      pendingSegment: picked.pendingSegment,
+      sound: audioState,
+      seasonCfg: SEASONS[currentSeasonId],
+    });
     atmosphere.updateAndDraw({
       dt,
       yaw: picked.yaw,
@@ -744,6 +760,7 @@ function tick(now) {
       pendingSegment: picked.pendingSegment,
       sound: audioState,
       segmentCameras: engine.getVisibleSegmentCameras(),
+      useFluidShader: fluid.ready,
     });
   }
 

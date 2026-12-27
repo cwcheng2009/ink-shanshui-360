@@ -486,6 +486,7 @@ export class InkAtmosphere {
     pendingSegment = false,
     sound = null,
     segmentCameras = [],
+    useFluidShader = false,
   }) {
     this.time += dt;
     const ctx = this.ctx;
@@ -523,24 +524,26 @@ export class InkAtmosphere {
     const targetMist = pendingSegment ? Math.max(seamMist, 0.92) : seamMist;
     this.smoothedSeamMist += (targetMist - this.smoothedSeamMist) * (1 - Math.exp(-dt * 5.5));
 
-    // 聲音突波帶動山谷氣流與湖面同心墨漪
+    // 聲音突波帶動山谷氣流（啟用 GPU 流體層時由高度場產生立體液態波環，不再重複堆疊細線橢圓）
     if (snd.peak > 0.16) {
       this.acousticGust = Math.min(1.6, this.acousticGust + snd.peak * 0.85);
     }
     this.acousticGust *= Math.exp(-dt * 2.2);
 
-    this.soundRippleCooldown = Math.max(0, this.soundRippleCooldown - dt);
-    const rippleTrigger = Math.max(snd.peak, snd.micPeak * 1.25);
-    if (
-      (rippleTrigger > 0.15 || snd.level > 0.52) &&
-      this.soundRippleCooldown <= 0 &&
-      this.ripples.length < 15
-    ) {
-      const rx = w * (0.16 + Math.random() * 0.68);
-      const ry = h * (0.62 + Math.random() * 0.31);
-      const scale = 0.72 + snd.bass * 0.95 + rippleTrigger * 0.55;
-      this.addWaterRipple(rx, ry, scale);
-      this.soundRippleCooldown = snd.level > 0.55 ? 0.24 : 0.42;
+    if (!useFluidShader) {
+      this.soundRippleCooldown = Math.max(0, this.soundRippleCooldown - dt);
+      const rippleTrigger = Math.max(snd.peak, snd.micPeak * 1.25);
+      if (
+        (rippleTrigger > 0.15 || snd.level > 0.52) &&
+        this.soundRippleCooldown <= 0 &&
+        this.ripples.length < 15
+      ) {
+        const rx = w * (0.16 + Math.random() * 0.68);
+        const ry = h * (0.62 + Math.random() * 0.31);
+        const scale = 0.72 + snd.bass * 0.95 + rippleTrigger * 0.55;
+        this.addWaterRipple(rx, ry, scale);
+        this.soundRippleCooldown = snd.level > 0.55 ? 0.24 : 0.42;
+      }
     }
 
     // 1. 衰減揮動氣流
@@ -562,19 +565,22 @@ export class InkAtmosphere {
       }
     }
 
-    // 4. 聲動水波紋路（依即時頻譜於湖面織出層層水墨波紋與銀宣波光）
-    this._drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd);
+    // 4. 若無 WebGL 流體層才退回 2D 備援水波與雲霧；正常情況由 GPU 真煙與液態水波著色器負責
+    if (!useFluidShader) {
+      this._drawSoundWaterPatterns(ctx, w, h, dt, yawDelta, snd);
+    }
 
     // 5. 畫中行舟：自主搖櫓前行的水墨烏篷船（含船尾水痕、倒影與點水引舟）
     this._updateAndDrawBoat(ctx, w, h, dt, yawDelta, push, snd);
 
-    // 6. 流動山嵐雲霧＋聲湧柔煙＋接縫霧幕（隨低中高頻翻湧聚散）
-    this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, snd);
+    if (!useFluidShader) {
+      this._drawMistLayer(ctx, w, h, dt, yawDelta, season.ambientMist, snd);
+    }
 
-    // 7. 水面同心墨漪與天際墨暈
-    this._drawRipplesAndBlooms(ctx, dt, yawDelta);
+    // 6. 點擊水墨暈散與天際墨暈（極柔邊墨暈，搭配 GPU 立體液態水波環）
+    this._drawRipplesAndBlooms(ctx, dt, yawDelta, useFluidShader);
 
-    // 8. 破水躍空巨鯤、180 顆水墨粒子幻化漩渦、遠空飛鳥與垂天大鵬
+    // 7. 破水躍空巨鯤、180 顆水墨粒子幻化漩渦、遠空飛鳥與垂天大鵬
     this._drawDistantBirds(ctx, w, h, dt, yawDelta);
     if (this.creaturesEnabled) {
       if (this.myth.phase === 'breach') {
@@ -590,13 +596,13 @@ export class InkAtmosphere {
       }
     }
 
-    // 9. 聲動浮粒墨塵（僅於使用者開啟「浮粒」開關時隨頻譜浮升盤旋）
+    // 8. 聲動浮粒墨塵（僅於使用者開啟「浮粒」開關時隨頻譜浮升盤旋）
     this._drawSoundMotes(ctx, w, h, dt, yawDelta, snd);
 
-    // 10. 四時微粒子（煙雨／春花／秋楓／冬雪）
+    // 9. 四時微粒子（煙雨／春花／秋楓／冬雪）
     this._drawSeasonParticles(ctx, w, h, dt, yawDelta, snd.level);
 
-    // 11. 極淡宣紙四周暈邊（增添畫卷沉浸感）
+    // 10. 極淡宣紙四周暈邊（增添畫卷沉浸感）
     this._drawScrollVignette(ctx, w, h);
   }
 
@@ -1330,14 +1336,14 @@ export class InkAtmosphere {
     }
   }
 
-  _drawRipplesAndBlooms(ctx, dt, yawDelta) {
+  _drawRipplesAndBlooms(ctx, dt, yawDelta, useFluidShader = false) {
     const [ir, ig, ib] = this.inkColor.map(Math.round);
 
-    // 水面墨漪
+    // 水面墨暈擴散（啟用 GPU 液態水波時以柔和宣紙墨暈搭配物理水波，不再畫生硬橢圓細線）
     for (let i = this.ripples.length - 1; i >= 0; i--) {
       const r = this.ripples[i];
       r.age += dt;
-      r.x -= yawDelta * 3.8; // 輕微視差跟隨水面
+      r.x -= yawDelta * 3.8;
       if (r.age >= r.duration) {
         this.ripples.splice(i, 1);
         continue;
@@ -1345,15 +1351,16 @@ export class InkAtmosphere {
       const p = r.age / r.duration;
       const fade = (1 - p) * (1 - p);
 
-      // 中心水墨淡暈
-      if (p < 0.45) {
-        const inkFade = (1 - p / 0.45) * 0.16;
-        const rad = r.maxRadius * (0.18 + p * 0.65);
+      // 中心水墨暈染擴散
+      if (p < 0.65) {
+        const inkFade = (1 - p / 0.65) * (useFluidShader ? 0.14 : 0.16);
+        const rad = r.maxRadius * (0.22 + p * 0.9);
         ctx.save();
         ctx.translate(r.x, r.y);
         ctx.scale(1, r.squash);
-        const g = ctx.createRadialGradient(0, 0, 1, 0, 0, rad);
-        g.addColorStop(0, `rgba(${ir},${ig},${ib},${inkFade.toFixed(3)})`);
+        const g = ctx.createRadialGradient(0, 0, rad * 0.18, 0, 0, rad);
+        g.addColorStop(0, `rgba(${ir},${ig},${ib},0)`);
+        g.addColorStop(0.55, `rgba(${ir},${ig},${ib},${inkFade.toFixed(3)})`);
         g.addColorStop(1, `rgba(${ir},${ig},${ib},0)`);
         ctx.fillStyle = g;
         ctx.beginPath();
@@ -1362,7 +1369,9 @@ export class InkAtmosphere {
         ctx.restore();
       }
 
-      // 多重同心水波紋
+      if (useFluidShader) continue;
+
+      // 備援 2D 模式下才繪製細紋同心環
       for (let k = 0; k < r.rings; k++) {
         const rp = clamp(p - k * 0.12, 0, 1);
         if (rp <= 0) continue;
@@ -1377,13 +1386,6 @@ export class InkAtmosphere {
         ctx.lineWidth = Math.max(0.7, 2.0 * (1 - rp));
         ctx.beginPath();
         ctx.arc(0, 0, radius, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // 伴隨一道淺宣光暈水緣
-        ctx.strokeStyle = `rgba(248,248,246,${(ringAlpha * 0.75).toFixed(3)})`;
-        ctx.lineWidth = 0.8;
-        ctx.beginPath();
-        ctx.arc(0, 0, radius + 2.2, 0.15, Math.PI - 0.15);
         ctx.stroke();
         ctx.restore();
       }
