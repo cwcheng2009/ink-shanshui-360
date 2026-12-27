@@ -1,5 +1,6 @@
-// 真 3D 體積雕塑水墨鯤鵬引擎：以手繪去背原畫生成雙面閉合 3D 浮雕網格（巨鯤圓潤軀幹＋立體胸鰭擺尾、大鵬立體胸廓＋3D 關節展翅＋空間側傾盤旋）、水墨立體光影與 3D 粒子幻化
+// 真 3D 體積雕塑水墨鯤鵬與重構北冥山海引擎：結合 3D 浮雕巨鯤大鵬、3D 粒子幻化與大鵬出海後的真 3D 山海列島世界
 import * as THREE from 'three';
+import { OceanWorld3D } from './oceanWorld3D.js';
 
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -102,13 +103,13 @@ const SCULPTED_VERT = /* glsl */ `
       float bodyBob = sin(uFlapPhase + 0.65) * 0.032 * uFlapAmp;
       p.y += bodyBob;
 
-      // 左翼 3D 關節繞肩樞紐 (-0.28, 0.08, -0.02) 做上下＋前後掃掠＋羽尖扭轉
+      // 左翼 3D 關節繞肩樞紐 (-0.26, 0.08, -0.02) 做上下＋柔和前後掃掠＋羽尖扭轉
       if (lw > 0.001) {
         vec3 pivotL = vec3(-0.26, 0.08, -0.02);
         vec3 rel = p - pivotL;
-        float angZ = (-strokeL * 0.44 * uFlapAmp - glideLift) * flex; // 上下振翅角度
-        float angY = (strokeL * 0.26 * uFlapAmp + uSwoop * 0.28) * flex; // 3D 前後掃掠角度
-        float angX = (cos(uFlapPhase - dist * 1.2) * 0.22 * uFlapAmp) * flex; // 羽翼前緣俯仰扭轉
+        float angZ = (-strokeL * 0.40 * uFlapAmp - glideLift) * flex;
+        float angY = (strokeL * 0.13 * uFlapAmp + uSwoop * 0.14) * flex;
+        float angX = (cos(uFlapPhase - dist * 1.2) * 0.12 * uFlapAmp) * flex;
 
         vec2 xy = rot2(angZ) * rel.xy;
         rel.xy = xy;
@@ -130,9 +131,9 @@ const SCULPTED_VERT = /* glsl */ `
       if (rw > 0.001) {
         vec3 pivotR = vec3(0.04, 0.14, 0.02);
         vec3 rel = p - pivotR;
-        float angZ = (strokeR * 0.46 * uFlapAmp + glideLift) * flex;
-        float angY = (-strokeR * 0.28 * uFlapAmp - uSwoop * 0.26) * flex;
-        float angX = (cos(uFlapPhase - dist * 1.2) * 0.24 * uFlapAmp) * flex;
+        float angZ = (strokeR * 0.42 * uFlapAmp + glideLift) * flex;
+        float angY = (-strokeR * 0.14 * uFlapAmp - uSwoop * 0.14) * flex;
+        float angX = (cos(uFlapPhase - dist * 1.2) * 0.13 * uFlapAmp) * flex;
 
         vec2 xy = rot2(angZ) * rel.xy;
         rel.xy = xy;
@@ -163,8 +164,8 @@ const SCULPTED_VERT = /* glsl */ `
     vec4 mvPos = viewMatrix * worldPos;
     vNormalW = normalize(mat3(modelMatrix) * n);
     vViewDirW = normalize(cameraPosition - worldPos.xyz);
-    // 僅於飛遠至遠山背景時緩緩融入煙嵐，近景與中景保持墨色濃郁立體
-    vDepthFactor = clamp((-mvPos.z - 8.0) / 7.5, 0.0, 1.0);
+    // 僅於飛至極遠外海時微微融入青嵐，確保大鵬出海時墨羽與桃紅翼尖始終濃郁立體
+    vDepthFactor = clamp((-mvPos.z - 22.0) / 28.0, 0.0, 1.0);
 
     gl_Position = projectionMatrix * mvPos;
   }
@@ -334,9 +335,17 @@ export class KunPeng3D {
     this.renderer.setClearColor(0x000000, 0);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(38, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 60);
+    this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 260);
     this.camera.position.set(0, 0, 8.2);
     this.camera.lookAt(0, 0, 0);
+
+    // 真 3D 重構山海世界（共用同一個 Three.js 場景與透視相機，達成大鵬與海山列島的真實 3D 遮擋與光影！）
+    this.oceanWorld = new OceanWorld3D(this.scene);
+    this.oceanEntryYaw = null;
+    this.oceanLookYaw = 0;
+    this.oceanLookPitch = 0;
+    this.skimCooldown = 0;
+    this.pengWorldPos = new THREE.Vector3(0, 0.8, -6);
 
     this.time = 0;
     this.kunGroup = null;
@@ -808,9 +817,37 @@ export class KunPeng3D {
   }
 
   /**
-   * 同步更新並繪製真 3D 雕塑巨鯤、3D 粒子幻化與 3D 展翅大鵬。
+   * 在重構 3D 海洋世界點擊海面時，將螢幕點擊投射至 3D 海平面並激起擴散液態波環。
    */
-  updateAndRender({ dt, mythState, oceanProgress = 0, mistRgb = [236, 238, 237] }) {
+  addOceanRippleAtScreen(screenX, screenY, strength = 1.15) {
+    if (!this.oceanWorld || this.oceanWorld.opacity < 0.15) return;
+    const ndcX = (screenX / Math.max(1, window.innerWidth)) * 2 - 1;
+    const ndcY = -(screenY / Math.max(1, window.innerHeight)) * 2 + 1;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.oceanWorld.waterY);
+    const hit = new THREE.Vector3();
+    if (ray.ray.intersectPlane(plane, hit)) {
+      if (hit.z < 6 && hit.z > -95) {
+        this.oceanWorld.addRipple(hit.x, hit.z, strength);
+      }
+    }
+  }
+
+  /**
+   * 同步更新並繪製真 3D 重構山海世界、3D 雕塑巨鯤、3D 粒子幻化與朝向大海飛翔的 3D 展翅大鵬。
+   */
+  updateAndRender({
+    dt,
+    mythState,
+    oceanProgress = 0,
+    mistRgb = [236, 238, 237],
+    inkRgb = [38, 43, 46],
+    yaw = -250,
+    pitch = 0,
+    push = 0,
+    soundLevel = 0,
+  }) {
     if (!this.ready || !this.renderer) return;
     if (!this.isLoaded()) {
       this.renderer.clear();
@@ -818,16 +855,20 @@ export class KunPeng3D {
     }
 
     this.time += dt;
+    this.skimCooldown = Math.max(0, this.skimCooldown - dt);
+
     const m = mythState;
     if (!m || !m.enabled) {
       this.kunGroup.visible = false;
       this.pengGroup.visible = false;
       if (this.morphPoints) this.morphPoints.visible = false;
+      if (this.oceanWorld) this.oceanWorld.root.visible = false;
       this.renderer.clear();
       return;
     }
 
     const mistColor = new THREE.Color(mistRgb[0] / 255, mistRgb[1] / 255, mistRgb[2] / 255);
+    const inkColor = new THREE.Color(inkRgb[0] / 255, inkRgb[1] / 255, inkRgb[2] / 255);
     const phase = m.phase;
 
     if (phase === 'morph' && this.lastPhase !== 'morph' && this.morphPoints) {
@@ -835,58 +876,147 @@ export class KunPeng3D {
     }
     if (phase === 'kun') {
       this.morphActive = false;
+      this.oceanEntryYaw = null;
+    }
+    if (oceanProgress > 0.05 && this.oceanEntryYaw === null) {
+      this.oceanEntryYaw = yaw;
     }
     this.lastPhase = phase;
 
-    // 依遠近透視倍率 depthZ 計算真實 3D Z 深度（遠山處 z = -3.4，前景大海處 z = +1.75）
-    const zScale = clamp(m.depthZ || 0.95, 0.42, 1.45);
-    let targetWorldZ = lerp(-3.4, 1.75, clamp((zScale - 0.45) / 0.98, 0, 1));
-    if (phase === 'kun') {
-      targetWorldZ = -0.85;
-    } else if (phase === 'breach') {
-      const bp = clamp(m.t / 1.35, 0, 1);
-      targetWorldZ = lerp(-0.85, 0.95, Math.sin(bp * Math.PI * 0.65));
-    } else if (phase === 'morph') {
-      targetWorldZ = 0.72;
+    // === 0. 更新透視相機：水鄉階段固定對齊原畫；出海後平滑切換至海門高空俯瞰無垠北冥滄海（並支援拖曳左右環顧！）===
+    const oceanSmooth = oceanProgress * oceanProgress * (3 - 2 * oceanProgress);
+    let userYawRad = 0;
+    if (this.oceanEntryYaw !== null && oceanProgress > 0.05) {
+      let dy = yaw - this.oceanEntryYaw;
+      while (dy > 180) dy -= 360;
+      while (dy < -180) dy += 360;
+      userYawRad = THREE.MathUtils.degToRad(clamp(dy, -52, 52));
+    }
+    this.oceanLookYaw += (userYawRad - this.oceanLookYaw) * (1 - Math.exp(-dt * 5.0));
+    const userPitchRad = THREE.MathUtils.degToRad(clamp(pitch, -14, 14));
+    this.oceanLookPitch += (userPitchRad - this.oceanLookPitch) * (1 - Math.exp(-dt * 5.0));
+
+    const camZ = lerp(8.2, 7.6 - clamp(push, -0.3, 0.8) * 3.8, oceanSmooth);
+    const camY = lerp(0.0, 2.35 + Math.sin(this.time * 0.45) * 0.14, oceanSmooth);
+    const camX = lerp(0.0, Math.sin(this.oceanLookYaw * 0.7) * 2.2, oceanSmooth);
+    this.camera.position.set(camX, camY, camZ);
+
+    const lookDist = 36.0;
+    const lookX = lerp(0.0, -Math.sin(this.oceanLookYaw) * lookDist, oceanSmooth);
+    const lookY = lerp(0.0, 0.45 + Math.sin(this.oceanLookPitch) * 9.5, oceanSmooth);
+    const lookZ = lerp(0.0, camZ - Math.cos(this.oceanLookYaw) * lookDist, oceanSmooth);
+    this.camera.lookAt(lookX, lookY, lookZ);
+
+    // === 1. 計算巨鯤／大鵬 3D 空間軌跡 ===
+    const inOceanFlight = phase === 'soar_out' || phase === 'sea_voyage' || phase === 'return_shore';
+    let targetX = 0;
+    let targetY = 0;
+    let targetZ = 0;
+    let desiredYaw = this.pose.yaw;
+    let forwardDive = 0;
+
+    if (!inOceanFlight) {
+      // 水鄉階段（潛游、破水躍空、3D 墨粒幻化）：精準對齊原場景螢幕座標
+      let wZ = -0.85;
+      if (phase === 'breach') {
+        const bp = clamp(m.t / 1.35, 0, 1);
+        wZ = lerp(-0.85, 0.95, Math.sin(bp * Math.PI * 0.65));
+      } else if (phase === 'morph') {
+        wZ = 0.72;
+      }
+      const wp = this._screenToWorld(m.x, m.y, wZ);
+      targetX = wp.x;
+      targetY = wp.y;
+      targetZ = wp.z;
+      const hero34 = phase === 'kun' ? 0.36 : 0.40;
+      desiredYaw = m.dir > 0 ? Math.PI - hero34 : hero34;
+    } else if (phase === 'soar_out') {
+      // 飛出山水・朝向大海振翅直奔海門！
+      const p = clamp(m.t / 3.8, 0, 1);
+      const ease = p * p * (3 - 2 * p);
+      targetX = lerp(this.pose.x, 1.4 * Math.sin(p * Math.PI), 0.12) + Math.sin(p * Math.PI) * 1.4;
+      targetY = lerp(1.3, 1.85, ease) + Math.sin(p * Math.PI) * 0.65;
+      // 真實沿 -Z 方向朝開闊北冥大海飛出！
+      targetZ = lerp(0.7, -11.5, ease);
+      desiredYaw = Math.PI - 0.56; // 3/4 朝向遠方海洋方向昂揚振翅
+      forwardDive = 0.28;
+    } else if (phase === 'sea_voyage') {
+      // 北冥滄海自由 3D 遠航：大鵬朝向海洋穿梭於海門與外海列島之間，遠掠天際近擊滄浪！
+      if (m.swoopTimer > 0) {
+        const sp = 1 - m.swoopTimer / 2.6;
+        const dive = Math.sin(sp * Math.PI);
+        targetX = lerp(0.0, (m.swoopTargetX - 0.5) * 11.0, 0.85);
+        targetY = lerp(2.2, -1.15, dive);
+        targetZ = lerp(-10.5, -5.8, dive);
+        forwardDive = 0.32 * dive;
+        if (dive > 0.72 && this.skimCooldown <= 0) {
+          this.oceanWorld.addRipple(this.pose.x, this.pose.z, 1.55);
+          this.skimCooldown = 0.28;
+        }
+      } else {
+        const orbit = m.t * (0.44 + soundLevel * 0.14);
+        // 寬闊立體 3D 海洋巡航軌道（x ∈ [-6.5, +6.5], z ∈ [-17.5, -4.5]，正中央海門大開直奔大海！）
+        targetX = Math.sin(orbit) * 6.4;
+        const outPhase = Math.cos(orbit * 0.68); // -1 = 飛向遠海深處, +1 = 掠過近海浪尖
+        targetZ = lerp(-17.8, -5.2, outPhase * 0.5 + 0.5);
+        targetY = lerp(2.9, -0.35, outPhase * 0.5 + 0.5) + Math.sin(orbit * 1.6) * 0.45;
+
+        // 低飛掠海時自動於 3D 海面激起實時水擊波環
+        if (targetY < 0.35 && this.skimCooldown <= 0) {
+          this.oceanWorld.addRipple(this.pose.x, this.pose.z, 1.15);
+          this.skimCooldown = 0.55;
+        }
+      }
+      const movingRight = targetX - this.pose.x >= -0.02;
+      const headingOut = targetZ - this.pose.z < 0;
+      // 朝向海洋飛出時呈現 3/4 朝外遠飛姿態，同時保有壯麗雙翼構圖
+      const oceanAng = headingOut ? 0.58 : 0.38;
+      desiredYaw = movingRight ? Math.PI - oceanAng : oceanAng;
+      forwardDive = headingOut ? 0.32 : 0.14;
+    } else if (phase === 'return_shore') {
+      // 歸岸入畫：大鵬朝左側原始水鄉岬角方向折返
+      const p = clamp(m.t / 2.6, 0, 1);
+      targetX = lerp(this.pose.x, -4.5, p * 0.12);
+      targetY = lerp(this.pose.y, 2.2, p * 0.12);
+      targetZ = lerp(this.pose.z, -14.0, p * 0.12);
+      desiredYaw = 0.46;
+      forwardDive = 0.18;
     }
 
-    const wp = this._screenToWorld(m.x, m.y, targetWorldZ);
-    const follow = 1 - Math.exp(-dt * 9.5);
+    const follow = 1 - Math.exp(-dt * (inOceanFlight ? 3.8 : 9.5));
     this.pose.prevX = this.pose.x;
     this.pose.prevY = this.pose.y;
     this.pose.prevZ = this.pose.z;
-    this.pose.x += (wp.x - this.pose.x) * follow;
-    this.pose.y += (wp.y - this.pose.y) * follow;
-    this.pose.z += (wp.z - this.pose.z) * follow;
+    this.pose.x += (targetX - this.pose.x) * follow;
+    this.pose.y += (targetY - this.pose.y) * follow;
+    this.pose.z += (targetZ - this.pose.z) * follow;
 
-    // 計算平滑 3D 空間轉向角（yaw）：加上 ±24° 英雄式 3/4 立體側傾角
-    const hero34Offset = phase === 'kun' ? 0.36 : 0.40;
-    const desiredYaw = m.dir > 0 ? Math.PI - hero34Offset : hero34Offset;
     let dYaw = desiredYaw - this.pose.yaw;
     while (dYaw > Math.PI) dYaw -= Math.PI * 2;
     while (dYaw < -Math.PI) dYaw += Math.PI * 2;
 
-    const yawRate = phase === 'kun' ? 3.2 : 2.35;
-    const yawStep = dYaw * (1 - Math.exp(-dt * yawRate));
-    this.pose.yaw += yawStep;
+    // 接近 90° 側面瞬間加速流暢壓坡轉身，讓大鵬始終展露壯闊 3D 雙翼而絕不停留於扁平正側視角
+    const edgeNear = Math.exp(-Math.pow(this.pose.yaw - Math.PI * 0.5, 2) * 10.0);
+    const yawRate = (phase === 'kun' ? 3.2 : 2.65) * (1.0 + edgeNear * 3.8);
+    this.pose.yaw += dYaw * (1 - Math.exp(-dt * yawRate));
 
     const vy = (this.pose.y - this.pose.prevY) / Math.max(0.008, dt);
     const vx = (this.pose.x - this.pose.prevX) / Math.max(0.008, dt);
     const targetBank =
       phase === 'kun'
         ? Math.sin(this.time * 1.4) * 0.14
-        : clamp(-dYaw * 0.42 + Math.sin(this.time * 1.2) * 0.10, -0.52, 0.52);
+        : clamp(-dYaw * 0.36 + Math.sin(this.time * 1.1) * 0.10, -0.46, 0.46);
     const targetPitch =
       phase === 'breach'
         ? clamp(m.pitch * 0.78, -0.68, 0.35)
         : phase === 'kun'
           ? clamp(m.pitch * 0.45, -0.18, 0.18)
-          : clamp(-vy * 0.08 + (m.swoopTimer > 0 ? 0.20 : 0), -0.32, 0.34);
+          : clamp(-vy * 0.08 + forwardDive * 0.40 + edgeNear * 0.32, -0.28, 0.46);
 
     this.pose.roll += (targetBank - this.pose.roll) * (1 - Math.exp(-dt * 4.2));
-    this.pose.pitch += (targetPitch - this.pose.pitch) * (1 - Math.exp(-dt * 5.2));
+    this.pose.pitch += (targetPitch - this.pose.pitch) * (1 - Math.exp(-dt * 4.8));
 
-    // === 1. 更新 3D 雕塑巨鯤 ===
+    // === 2. 更新 3D 雕塑巨鯤 ===
     const showKun =
       (phase === 'kun' && oceanProgress < 0.35) ||
       phase === 'breach' ||
@@ -923,7 +1053,7 @@ export class KunPeng3D {
       }
     }
 
-    // === 2. 更新 3D 雕塑展翅大鵬 ===
+    // === 3. 更新 3D 雕塑展翅大鵬 ===
     const showPeng =
       (phase === 'morph' && m.t > 0.82) ||
       phase === 'soar_out' ||
@@ -931,37 +1061,41 @@ export class KunPeng3D {
       phase === 'return_shore';
 
     this.pengGroup.visible = showPeng;
+    let pengShadowStr = 0;
     if (showPeng) {
       const fadeIn = phase === 'morph' ? clamp((m.t - 0.85) / 0.98, 0, 1) : 1;
       const fadeOut = phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
       const pengAlpha = fadeIn * fadeOut;
-      const pengScale = (0.86 + fadeIn * 0.10) * lerp(0.82, 1.06, clamp((zScale - 0.5) / 0.9, 0, 1));
+      // 在真實 3D 空間中，距離本身即產生自然透視遠小近大，因此保持宏偉真實尺寸（翼展約 4.8 單位）
+      const pengScale = inOceanFlight ? 1.52 * (0.9 + fadeIn * 0.1) : 0.92 + fadeIn * 0.12;
 
       this.pengGroup.position.set(this.pose.x, this.pose.y, this.pose.z);
       this.pengGroup.scale.setScalar(pengScale);
+      this.pengWorldPos.set(this.pose.x, this.pose.y, this.pose.z);
+      pengShadowStr = pengAlpha * clamp(1.15 - (this.pose.y - this.oceanWorld.waterY) / 9.5, 0.15, 1.0);
 
       this.pengGroup.rotation.order = 'YXZ';
-      const pitchTilt = 0.24 + this.pose.pitch * 0.55;
-      const bankRoll = this.pose.roll + clamp(vx * 0.04, -0.22, 0.22);
+      const pitchTilt = (inOceanFlight ? 0.26 + forwardDive * 0.35 : 0.24) + this.pose.pitch * 0.48;
+      const bankRoll = this.pose.roll + clamp(vx * 0.035, -0.24, 0.24);
       this.pengGroup.rotation.set(pitchTilt, this.pose.yaw, bankRoll);
 
-      const flapSpeed = m.swoopTimer > 0 ? 4.3 : 3.0;
+      const flapSpeed = m.swoopTimer > 0 ? 4.2 : 2.95;
       const swoopNorm = clamp(m.swoopTimer / 2.2, 0, 1);
 
       for (const mat of this.pengMaterials) {
         mat.uniforms.uTime.value = this.time;
         mat.uniforms.uFlapPhase.value = this.time * flapSpeed;
-        mat.uniforms.uFlapAmp.value = m.swoopTimer > 0 ? 1.2 : 1.0;
+        mat.uniforms.uFlapAmp.value = m.swoopTimer > 0 ? 1.22 : 1.0;
         mat.uniforms.uSwoop.value = swoopNorm;
         mat.uniforms.uOpacity.value = pengAlpha;
         mat.uniforms.uSubmerged.value = 0.0;
-        mat.uniforms.uWetSpec.value = 0.18;
+        mat.uniforms.uWetSpec.value = 0.16;
         mat.uniforms.uMistColor.value.copy(mistColor);
         mat.uniforms.uOcean.value = oceanProgress;
       }
     }
 
-    // === 3. 更新真 3D 體積粒子幻化（鯤 → 鵬） ===
+    // === 4. 更新真 3D 體積粒子幻化（鯤 → 鵬） ===
     if (this.morphPoints && this.morphMaterial) {
       const inMorph = phase === 'morph' || (phase === 'soar_out' && m.t < 0.95 && this.morphActive);
       this.morphPoints.visible = inMorph;
@@ -976,6 +1110,19 @@ export class KunPeng3D {
         this.morphMaterial.uniforms.uPostFade.value = postFade;
         this.morphMaterial.uniforms.uPixelRatio.value = this.dpr;
       }
+    }
+
+    // === 5. 更新真 3D 重構山海世界（天穹＋3D 動態滄海＋原始水鄉岬角與墨礁＋6 座水墨海山） ===
+    if (this.oceanWorld) {
+      this.oceanWorld.update({
+        dt,
+        oceanProgress,
+        soundLevel,
+        mistColor,
+        inkColor,
+        pengWorldPos: this.pengWorldPos,
+        pengShadow: pengShadowStr,
+      });
     }
 
     this.renderer.render(this.scene, this.camera);

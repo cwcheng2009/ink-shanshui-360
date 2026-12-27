@@ -1343,10 +1343,10 @@ export class InkAtmosphere {
     const m = this.myth;
     m.t += dt;
 
-    // 平滑推進「飛出山水進入延伸大海」的轉場進度 oceanProgress (0 = 水鄉畫卷, 1 = 北冥滄海遠眺山水)
-    const oceanSpeed = this.targetOcean > this.oceanProgress ? 0.95 : 1.35;
+    // 平滑推進「飛出山水進入延伸大海」的轉場進度 oceanProgress (0 = 水鄉畫卷, 1 = 北冥滄海重構山海)
+    const oceanSpeed = this.targetOcean > this.oceanProgress ? 1.55 : 1.65;
     this.oceanProgress += (this.targetOcean - this.oceanProgress) * (1 - Math.exp(-dt * oceanSpeed));
-    if (Math.abs(this.oceanProgress - this.targetOcean) < 0.002) {
+    if (Math.abs(this.oceanProgress - this.targetOcean) < 0.004) {
       this.oceanProgress = this.targetOcean;
     }
 
@@ -1904,7 +1904,9 @@ export class InkAtmosphere {
       ctx.restore();
     }
 
-    // 4. 繪製手繪水墨大鵬本體（若由真 3D 層繪製則僅繪製海面投影）
+    // 4. 繪製手繪水墨大鵬本體（真 3D 層啟用時由 OceanWorld3D 直接於 3D 海面投影，此處直接返回）
+    if (extrasOnly) return;
+
     const fadeIn = m.phase === 'morph' ? clamp((m.t - 0.95) / 0.92, 0, 1) : 1;
     const fadeOut = m.phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
     const alpha = m.phase === 'kun' || m.phase === 'breach' ? 0 : fadeIn * fadeOut;
@@ -1941,8 +1943,6 @@ export class InkAtmosphere {
       ctx.fill();
       ctx.restore();
     }
-
-    if (extrasOnly) return;
 
     if (pengImg && pengImg.complete && pengImg.naturalWidth > 0) {
       const flipX = -(Math.abs(m.facing) < 0.16 ? (m.facing >= 0 ? 0.16 : -0.16) : m.facing);

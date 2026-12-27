@@ -415,11 +415,12 @@ function handlePointerEnd(e) {
     const elapsed = performance.now() - tapCandidate.startTime;
     if (!tapCandidate.moved && elapsed < 380) {
       atmosphere.handleTap(e.clientX, e.clientY);
-      if (e.clientY > window.innerHeight * 0.48) {
-        fluid.addLiquidRipple(e.clientX, e.clientY, 1.25);
+      if (e.clientY > window.innerHeight * 0.45) {
         if (atmosphere.isInOceanRealm()) {
+          kunpeng3D.addOceanRippleAtScreen(e.clientX, e.clientY, 1.35);
           atmosphere.summonKunPeng(e.clientX / Math.max(1, window.innerWidth));
         } else {
+          fluid.addLiquidRipple(e.clientX, e.clientY, 1.25);
           engine.guideBoatAtScreen(e.clientX, e.clientY);
         }
       }
@@ -776,13 +777,13 @@ function tick(now) {
   const renderPitch = clamp(pitch + micPitchBreath, -lim.pitch, lim.pitch);
   const renderPush = clamp(push + micPushBreath, lim.pushMin, lim.pushMax);
 
-  // 出海遠眺時僅以純 GPU 合成 transform 將 3D 山水柔順遠退至海天遠岸（不觸發 24 萬點雲重排，外緣由 WebGL 流體層無縫羽化）
+  // 大鵬出海後直接流暢轉場進入「真 3D 重構山海世界」（不再將原山水縮成霧罩圓框，畫面清朗自然）
   if (oceanP > 0.004) {
-    const sc = 1 - oceanP * 0.36;
-    const ty = -oceanP * 11.5;
-    stageWrap.style.transform = `translate3d(0, ${ty.toFixed(2)}%, 0) scale(${sc.toFixed(4)})`;
-  } else if (stageWrap.style.transform) {
-    stageWrap.style.transform = '';
+    const villageOpacity = clamp(1 - (oceanP - 0.12) / 0.68, 0, 1);
+    stageWrap.style.opacity = villageOpacity.toFixed(3);
+    if (stageWrap.style.transform) stageWrap.style.transform = '';
+  } else if (stageWrap.style.opacity) {
+    stageWrap.style.opacity = '';
   }
 
   btnReturnShore.classList.toggle('visible', oceanP > 0.35);
@@ -793,16 +794,19 @@ function tick(now) {
     ? 1 + clamp(renderPush, -0.18, 0.3) * 0.22
     : 1 + clamp(renderPush, -0.14, 0.38) * 0.42;
 
-  // 7. 繪製雙層 3D 高斯潑濺（含可開關的 GPU 聲動顆粒浮動）
-  const picked = engine.render(yaw, renderPitch, renderPush, {
-    strafe,
-    elevate,
-    zoomMul,
-    dt,
-    sound: audioState,
-  });
+  // 7. 繪製雙層 3D 高斯潑濺（完全進入重構 3D 海洋世界後暫停背景繪製以釋放 GPU/CPU 幀率）
+  const picked =
+    oceanP < 0.85
+      ? engine.render(yaw, renderPitch, renderPush, {
+          strafe,
+          elevate,
+          zoomMul,
+          dt,
+          sound: audioState,
+        })
+      : { yaw, mist: 0, pendingSegment: false };
 
-  // 8. 繪製 WebGL GPU 流體真煙＋立體液態水波＋延伸北冥滄海，再疊加精細水墨筆觸（飛瀑、行舟水波、鯤鵬、聲擾微粒）
+  // 8. 繪製 WebGL GPU 流體真煙＋水波，再疊加精細水墨筆觸與真 3D 重構山海＋立體鯤鵬
   if (hasEntered) {
     if (params.get('soundtest') === '1' && !audio._testPulse) {
       audio.injectTestSound(0.82, 300000);
@@ -812,18 +816,24 @@ function tick(now) {
       fluid.addLiquidRipple(boatAnchor.x, boatAnchor.y + 4, 0.58 * boatAnchor.depthScale);
     }
     const seaSkim = atmosphere.consumeSeaSkimEvent();
-    if (seaSkim) {
+    if (seaSkim && oceanP < 0.5) {
       fluid.addLiquidRipple(seaSkim.x, seaSkim.y, seaSkim.strength);
     }
-    fluid.updateAndRender({
-      dt,
-      yaw: picked.yaw,
-      seamMist: picked.mist,
-      pendingSegment: picked.pendingSegment,
-      sound: audioState,
-      seasonCfg: SEASONS[currentSeasonId],
-      oceanProgress: oceanP,
-    });
+    const seasonCfg = SEASONS[currentSeasonId] || SEASONS.misty;
+    if (oceanP < 0.85) {
+      fluid.updateAndRender({
+        dt,
+        yaw: picked.yaw,
+        seamMist: picked.mist,
+        pendingSegment: picked.pendingSegment,
+        sound: audioState,
+        seasonCfg,
+        oceanProgress: oceanP,
+      });
+    } else if (fluid.gl) {
+      fluid.gl.clearColor(0, 0, 0, 0);
+      fluid.gl.clear(fluid.gl.COLOR_BUFFER_BIT);
+    }
     const use3DKunPeng = kunpeng3D.isLoaded();
     atmosphere.updateAndDraw({
       dt,
@@ -832,7 +842,7 @@ function tick(now) {
       seamMist: picked.mist,
       pendingSegment: picked.pendingSegment,
       sound: audioState,
-      segmentCameras: engine.getVisibleSegmentCameras(),
+      segmentCameras: oceanP < 0.72 ? engine.getVisibleSegmentCameras() : [],
       useFluidShader: fluid.ready,
       use3DKunPeng,
       boatAnchor,
@@ -841,7 +851,12 @@ function tick(now) {
       dt,
       mythState: atmosphere.getMythState(),
       oceanProgress: oceanP,
-      mistRgb: (SEASONS[currentSeasonId] || SEASONS.misty).mistRgb,
+      mistRgb: seasonCfg.mistRgb,
+      inkRgb: seasonCfg.inkRgb,
+      yaw: picked.yaw,
+      pitch: renderPitch,
+      push: renderPush,
+      soundLevel: audioState.level,
     });
   }
 
