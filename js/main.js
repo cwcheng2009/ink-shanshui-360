@@ -23,7 +23,7 @@ const MODE_LIMITS = {
   freewalk: {
     pitch: 12.0,       // 搭配升視角自動微俯 (-4.1°)，總俯角達 16° 且維持屋頂瓦面完整清晰
     pushMin: -0.36,    // 適度退遠全景俯看水鄉而不露遠景拉絲
-    pushMax: 1.15,     // 深入走進水面、拱橋與村莊山水中
+    pushMax: 0.64,     // 保留清晰對焦安全距（配合 1.27x 光學拉近與 GPU 近距點雲收斂，杜絕貼牆穿模糊成一團）
     strafe: 0.42,      // 左右橫移漫步
     elevateMin: -0.14,
     elevateMax: 0.17,  // 校準於 3D 高斯點雲最佳重建高度內，杜絕屋頂破洞與炸刺
@@ -32,6 +32,7 @@ const MODE_LIMITS = {
 
 // DOM 元素
 const stageWrap = document.getElementById('stage-wrap');
+const paperGrainEl = document.getElementById('paper-grain');
 const fluidCanvas = document.getElementById('fluid-canvas');
 const atmosphereCanvas = document.getElementById('atmosphere');
 const kunpengCanvas = document.getElementById('kunpeng-canvas');
@@ -245,12 +246,35 @@ async function setParticleFloatMode(enabled, silent = false) {
   }
 }
 
+let currentSharpenTier = 0; // 0 = 原生無濾鏡, 1 = 柔微銳化, 2 = 深近距水墨提銳
+let lastPaperGrainOpacity = '';
+
+function applyStageFilter() {
+  const cfg = SEASONS[currentSeasonId];
+  const base = cfg && cfg.cssFilter && cfg.cssFilter !== 'none' ? cfg.cssFilter : '';
+  const allowSvgSharpen = typeof engine !== 'undefined' && engine && !engine.isSoftwareWebGL;
+  const extra =
+    currentSharpenTier === 2
+      ? allowSvgSharpen
+        ? 'url(#ink-sharpen-crisp) contrast(1.05)'
+        : 'contrast(1.06)'
+      : currentSharpenTier === 1
+      ? allowSvgSharpen
+        ? 'url(#ink-sharpen-soft) contrast(1.03)'
+        : 'contrast(1.03)'
+      : '';
+  const combined = [base, extra].filter(Boolean).join(' ') || 'none';
+  if (stageWrap.style.filter !== combined) {
+    stageWrap.style.filter = combined;
+  }
+}
+
 function applySeason(seasonId, silent = false) {
   const cfg = SEASONS[seasonId];
   if (!cfg) return;
   currentSeasonId = seasonId;
   atmosphere.setSeason(seasonId);
-  stageWrap.style.filter = cfg.cssFilter;
+  applyStageFilter();
   seasonBtnLabel.textContent = cfg.name;
   brandSeason.textContent = cfg.name;
   seasonOpts.forEach((btn) => btn.classList.toggle('active', btn.dataset.season === seasonId));
@@ -789,10 +813,34 @@ function tick(now) {
   btnReturnShore.classList.toggle('visible', oceanP > 0.35);
   btnKunpeng.classList.toggle('active', atmosphere.isInOceanRealm());
 
-  // 畫卷模式結合溫柔光學變焦強化「走近／遠眺」體感；自由入景則以真實 3D 位移為主保持廣角沉浸
+  // 畫卷與自由入景皆以「真實 3D 推進＋漸進光學拉近 (最高 1.27x)」兼顧深景特寫與屋瓦清晰度，杜絕貼臉糊化
   const zoomMul = freeWalk
-    ? 1 + clamp(renderPush, -0.18, 0.3) * 0.22
+    ? 1 + clamp(renderPush, -0.18, 0.64) * 0.42
     : 1 + clamp(renderPush, -0.14, 0.38) * 0.42;
+
+  // 近距離觀看動態切換輕量水墨微銳化（帶遲滯避免邊界閃切）＋漸強宣紙纖維筆觸，平視或出海時自動歸零
+  let nextTier = currentSharpenTier;
+  if (oceanP > 0.25) {
+    nextTier = 0;
+  } else if (renderPush > 0.42) {
+    nextTier = 2;
+  } else if (renderPush > 0.20) {
+    nextTier = currentSharpenTier === 2 && renderPush > 0.36 ? 2 : 1;
+  } else if (renderPush < 0.14) {
+    nextTier = 0;
+  }
+  if (nextTier !== currentSharpenTier) {
+    currentSharpenTier = nextTier;
+    applyStageFilter();
+  }
+  if (paperGrainEl) {
+    const grainAmt = oceanP > 0.25 ? 0 : clamp((renderPush - 0.12) / 0.50, 0, 1);
+    const grainOp = (0.04 + grainAmt * 0.075).toFixed(3);
+    if (grainOp !== lastPaperGrainOpacity) {
+      lastPaperGrainOpacity = grainOp;
+      paperGrainEl.style.opacity = grainOp;
+    }
+  }
 
   // 7. 繪製雙層 3D 高斯潑濺（完全進入重構 3D 海洋世界後暫停背景繪製以釋放 GPU/CPU 幀率）
   const picked =
