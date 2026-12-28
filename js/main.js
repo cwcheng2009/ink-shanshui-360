@@ -21,12 +21,12 @@ const MODE_LIMITS = {
     elevateMax: 0,
   },
   freewalk: {
-    pitch: 26.0,
-    pushMin: -0.5,  // 大幅退遠俯看水鄉
-    pushMax: 1.35,  // 深入走進水面、拱橋與村莊山水中
-    strafe: 0.55,   // 左右橫移漫步
-    elevateMin: -0.25,
-    elevateMax: 0.36,
+    pitch: 12.0,       // 搭配升視角自動微俯 (-4.1°)，總俯角達 16° 且維持屋頂瓦面完整清晰
+    pushMin: -0.36,    // 適度退遠全景俯看水鄉而不露遠景拉絲
+    pushMax: 1.15,     // 深入走進水面、拱橋與村莊山水中
+    strafe: 0.42,      // 左右橫移漫步
+    elevateMin: -0.14,
+    elevateMax: 0.17,  // 校準於 3D 高斯點雲最佳重建高度內，杜絕屋頂破洞與炸刺
   },
 };
 

@@ -34,7 +34,9 @@ export function along(rows, yaw, fallback) {
 }
 
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _orbitEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _quat = new THREE.Quaternion();
+const _orbitQuat = new THREE.Quaternion();
 const _pos = new THREE.Vector3();
 const _center = new THREE.Vector3();
 
@@ -43,7 +45,7 @@ const _center = new THREE.Vector3();
  * scene: camera.json 的 full360 或 single
  * seg: 該段落設定
  * yaw: 角度（度）
- * pitch: 使用者額外仰俯角（度，畫卷模式限制 ±3°，自由入景可擴大）
+ * pitch: 使用者額外仰俯角（度，畫卷模式限制 ±4°，自由入景可擴大俯瞰）
  * push: 前進／後退量（正值走進、負值走遠）
  * aspect: 視窗寬高比
  * extra: { strafe, elevate, zoomMul } 可選自由入景位移與微幅光學變焦倍率
@@ -51,10 +53,18 @@ const _center = new THREE.Vector3();
 export function place(camera, scene, seg, yaw, pitch, push, aspect, extra = {}) {
   const { strafe = 0, elevate = 0, zoomMul = 1 } = extra;
   const f = scene.focus;
-  const rx = (pitch + along(seg.tilt, yaw, seg.tilt_default)) * RAD;
+  const baseTiltDeg = along(seg.tilt, yaw, seg.tilt_default);
+  // 升高視角時自動搭配柔和俯視角（讓按「升」即可從高處優雅俯瞰屋瓦與河岸，而不會越飛越高看到空洞）
+  const autoOverlookDeg = -Math.max(0, elevate) * 24.0;
+  const viewRx = (baseTiltDeg + pitch + autoOverlookDeg) * RAD;
+  // 搖臂位置僅隨原段基準仰角與極小比例 (14%) 之使用者俯仰偏轉，避免俯看時被 6.6m 搖臂甩至高空雲層破圖區
+  const orbitRx = (baseTiltDeg + pitch * 0.14) * RAD;
   const ry = (yaw + along(seg.turn, yaw, 0)) * RAD;
 
-  _euler.set(rx, ry, 0, 'YXZ');
+  _orbitEuler.set(orbitRx, ry, 0, 'YXZ');
+  _orbitQuat.setFromEuler(_orbitEuler);
+
+  _euler.set(viewRx, ry, 0, 'YXZ');
   _quat.setFromEuler(_euler);
 
   _pos
@@ -64,7 +74,7 @@ export function place(camera, scene, seg, yaw, pitch, push, aspect, extra = {}) 
       along(seg.reach, yaw, 1) - push
     )
     .multiplyScalar(f)
-    .applyQuaternion(_quat);
+    .applyQuaternion(_orbitQuat);
 
   _center.set(0, 0, -f);
   camera.position.copy(_pos).add(_center);
