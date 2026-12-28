@@ -1,38 +1,166 @@
-// 一體成形的真 3D 連貫水墨海灣全景世界（北冥滄海）：
-// 徹底摒棄片段拼貼山峰裁片，改以單一筆觸完全統一的宋畫水墨海灣長卷（ocean_panorama.jpg）環繞 3D 曲面天幕，
-// 並疊合實時海面微瀾、3D 大鵬掠海擴散波環、大鵬即時海面翼影與高空微雲，畫面連貫清朗且效能大幅提升。
+// 無盡奔流 3D 水墨滄海世界（北冥天池）：
+// 專為「遼闊感」與「疾飛速度感」打造之四層一體空間：
+// 1. 360° 無縫宋畫海天穹幕（開闊遠海日暉＋左右遠岸連綿墨山緩緩後退，零拼貼斷裂）
+// 2. 無盡 3D 實時奔流墨海（世界座標隨大鵬前飛速度向後疾湧，含近大遠小透視波濤、翼影與隨波後退的 V 形水擊浪尾）
+// 3. 出海離岸過渡長卷（ocean_panorama.jpg 於衝出村口時順勢向後退遠溶入雲水，歸岸時再從霧海重現）
+// 4. 多層立體飛雲帶與流風氣線（3D 雲氣與微細風痕由遠海高速掠過大鵬與鏡頭兩側，營造真實御風九萬里之宏闊速度！）
 import * as THREE from 'three';
 
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+const lerp = (a, b, t) => a + (b - a) * t;
 
 // =========================================================================
-// 1. 連貫水墨海灣全景著色器（原畫岸山屋橋保持銳利清晰，海面與灣水即時生動起波、映影並擴散波環）
+// 1. 360° 無縫海天穹幕與連綿遠岸墨山著色器（遼闊天際、柔金海暉、緩退遠山）
 // =========================================================================
 
-const PANO_VERT = /* glsl */ `
-  varying vec2 vUv;
+const SKY_VERT = /* glsl */ `
+  varying vec3 vDir;
+  void main() {
+    vDir = normalize(position);
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const SKY_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uOpacity;
+  uniform float uTravelZ;
+  uniform float uHeading;
+  uniform vec3 uMistColor;
+  uniform vec3 uInkColor;
+
+  varying vec3 vDir;
+
+  float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+  }
+
+  float vnoise1(float x) {
+    float i = floor(x);
+    float f = fract(x);
+    float u = f * f * (3.0 - 2.0 * f);
+    return mix(hash11(i), hash11(i + 1.0), u);
+  }
+
+  float fbm1(float x) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      v += a * vnoise1(x);
+      x = x * 2.04 + 13.7;
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.5);
+    return fract(p.x * p.y);
+  }
+
+  float vnoise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+
+  void main() {
+    vec3 d = normalize(vDir);
+    // 海平線仰角（-0.02 為海天交界）
+    float elev = d.y;
+    // 水平方位角（0 = 正前方開闊大海 -Z）
+    float az = atan(d.x, -d.z);
+
+    // 1. 宣紙天光漸層：上方溫潤米宣 → 中天清朗淡青 → 海平線柔亮金銀天暉（水天無縫一色！）
+    vec3 zenithCol = mix(uMistColor, vec3(0.82, 0.86, 0.87), 0.48);
+    vec3 midSkyCol = mix(uMistColor, vec3(0.92, 0.94, 0.92), 0.58);
+    vec3 horizonCol = mix(uMistColor, vec3(0.96, 0.95, 0.91), 0.72);
+
+    vec3 col = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.18, elev));
+    col = mix(col, zenithCol, smoothstep(0.15, 0.58, elev));
+
+    // 正前方遠海破雲柔日光暈（牽引視線望向無盡南冥！）
+    float sunGlow = exp(-pow(az * 1.55, 2.0)) * exp(-pow((elev - 0.08) * 6.0, 2.0));
+    col += vec3(0.078, 0.070, 0.052) * sunGlow;
+
+    // 2. 高空極遼闊的絲綢水墨雲層（隨前進穩定流過蒼穹，強化九萬里長空縱深）
+    if (elev > 0.015) {
+      vec2 skyUv = vec2(d.x / (elev + 0.22), (-d.z / (elev + 0.22)) + uTravelZ * 0.015);
+      float c1 = vnoise2(skyUv * 0.82 + vec2(0.0, -uTime * 0.04));
+      float c2 = vnoise2(skyUv * 1.85 - vec2(uTime * 0.02, uTime * 0.06));
+      float cloud = smoothstep(0.42, 0.80, c1 * 0.62 + c2 * 0.38) * smoothstep(0.015, 0.16, elev) * (1.0 - smoothstep(0.58, 0.92, elev));
+      vec3 cloudLight = min(vec3(1.0), horizonCol + vec3(0.06, 0.055, 0.045));
+      vec3 cloudShade = mix(midSkyCol, uInkColor, 0.19);
+      col = mix(col, mix(cloudShade, cloudLight, smoothstep(0.42, 0.78, c1)), cloud * 0.68);
+    }
+
+    // 3. 左右遠岸連綿宋畫青墨海山（完全連續於天際線、絕不零碎；中央開闊航道留白以顯萬里遼闊！）
+    float openChannel = smoothstep(0.20, 0.62, abs(az));
+    float flankSign = az >= 0.0 ? 1.0 : -1.0;
+    float drift = uTravelZ * 0.010 * flankSign;
+
+    // 極遠層疊青灰山脈（山腳直接溶入 horizonCol，完全零黑邊！）
+    float rFar = fbm1(az * 3.6 + drift * 0.65 + 2.4) * 0.105 * openChannel;
+    float mFar = (1.0 - smoothstep(rFar - 0.008, rFar + 0.010, elev)) * smoothstep(-0.004, 0.018, elev);
+    vec3 farMtnCol = mix(horizonCol, mix(uInkColor, vec3(0.42, 0.49, 0.52), 0.52), 0.42);
+    col = mix(col, farMtnCol, mFar * 0.78);
+
+    // 較近一層海角連山（僅出現在較外側海岸線，山脊清朗、山腳化入海平線霞霧）
+    float outerCoast = smoothstep(0.42, 0.98, abs(az));
+    float rMid = (fbm1(az * 5.0 + drift * 1.55 + 7.1) * 0.135 + 0.012) * outerCoast;
+    float mMid = (1.0 - smoothstep(rMid - 0.005, rMid + 0.008, elev)) * smoothstep(-0.004, 0.020, elev);
+    float mHeightShade = clamp((rMid - elev) / max(0.02, rMid), 0.0, 1.0);
+    vec3 midMtnCol = mix(
+      mix(uInkColor, vec3(0.28, 0.34, 0.37), 0.38),
+      horizonCol,
+      smoothstep(0.0, 0.82, mHeightShade) * 0.64
+    );
+    col = mix(col, midMtnCol, mMid * 0.82);
+
+    // 地平線以下完全維持與無盡海面遠處一致的 horizonCol，徹底消除任何細黑接縫！
+    col = mix(horizonCol, col, smoothstep(-0.012, 0.008, elev));
+
+    gl_FragColor = vec4(col, uOpacity);
+  }
+`;
+
+// =========================================================================
+// 2. 無盡 3D 奔流墨海著色器（隨大鵬速度高速向後奔湧、柔金天光波鱗、翼影與隨波後退浪尾！）
+// =========================================================================
+
+const OCEAN_VERT = /* glsl */ `
   varying vec3 vWorldPos;
   void main() {
-    vUv = uv;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
-const PANO_FRAG = /* glsl */ `
-  uniform sampler2D uPano;
+const OCEAN_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uOpacity;
+  uniform vec2 uTravel;      // 累積虛擬飛行海面偏移 (travelX, travelZ) -> 讓海浪真實向後奔流！
+  uniform float uSpeedNorm;  // 正規化航速 (0..1.6) -> 加速時波痕拉長、白浪更奔騰
   uniform float uSound;
   uniform vec3 uMistColor;
   uniform vec3 uInkColor;
-  uniform vec2 uPengSeaUv;   // 大鵬在海面投影的 UV 座標
-  uniform float uPengShadow; // 大鵬海面翼影強度
-  // 4 組實時擴散的圓形水波環 (u, v, age, strength)
-  uniform vec4 uRipples[4];
+  uniform vec3 uCamPos;
+  uniform vec2 uPengWorldXZ; // 大鵬目前在虛擬世界中的水平位置 (相對相機世界)
+  uniform float uPengAlt;    // 大鵬離海面高度（越低翼影越深邃）
+  // 8 組隨海面一同向後奔流的 V 形水擊波環 (relX, relZ, age, strength)
+  uniform vec4 uWakes[8];
 
-  varying vec2 vUv;
   varying vec3 vWorldPos;
 
   float hash21(vec2 p) {
@@ -53,138 +181,277 @@ const PANO_FRAG = /* glsl */ `
   }
 
   void main() {
-    // vUv.y: 1.0 = 天空頂端, 0.0 = 前景海面底端
-    // 依據 ocean_panorama.jpg 構圖，遠海地平線位於 y ≈ 0.63（由底起算），
-    // 左側村落半島位於 x < 0.60, y ∈ [0.22..0.72]，右側海岬位於 x > 0.66, y ∈ [0.34..0.72]
-    vec2 uv = vUv;
+    vec3 toFrag = vWorldPos - uCamPos;
+    float dist = length(toFrag.xz);
 
-    // 計算「開放海面與海灣水面」遮罩（讓村落屋瓦與山峰 100% 銳利不動，僅讓水面生動盪漾！）
-    float belowHorizon = 1.0 - smoothstep(0.56, 0.65, uv.y);
-    // 避開左側前景石岸松樹與村莊屋瓦主體
-    float leftVillageProtect =
-      (1.0 - smoothstep(0.04, 0.42, uv.x) * (1.0 - smoothstep(0.45, 0.62, uv.x))) *
-      1.0;
-    // 更精準之水體區域遮罩：中央開闊海灣 + 下方前景水面 + 右中灣水
-    float centerBay = smoothstep(0.32, 0.50, uv.x) * (1.0 - smoothstep(0.68, 0.84, uv.x));
-    float foreWater = (1.0 - smoothstep(0.08, 0.34, uv.y)) * smoothstep(0.24, 0.42, uv.x);
-    float rightBay = smoothstep(0.48, 0.66, uv.x) * (1.0 - smoothstep(0.34, 0.54, uv.y));
-    float waterMask = clamp(max(max(centerBay * belowHorizon, foreWater), rightBay * belowHorizon), 0.0, 1.0);
+    // 轉換至「隨大鵬前飛而向後高速奔流」的虛擬大洋座標（單位：公尺級海浪）
+    // 飛行方向為 -Z，因此減去 uTravel.y 會讓所有海浪紋理真實從地平線 (-Z) 朝鏡頭 (+Z) 奔湧而來！
+    vec2 seaP = vec2(vWorldPos.x + uTravel.x, vWorldPos.z - uTravel.y);
 
-    // 透視深度（近海波幅稍寬、遠海波紋細密）
-    float depthT = clamp((0.64 - uv.y) / 0.64, 0.02, 1.0);
-    float perspZ = 1.0 / (depthT + 0.14);
+    // 依距離自然柔化高頻波紋，避免遠海閃爍同時強化近處高速飛掠感
+    float nearDetail = 1.0 - smoothstep(22.0, 145.0, dist);
+    float midDetail = 1.0 - smoothstep(65.0, 210.0, dist);
 
-    // 1. 柔和有機海面微瀾（僅作用於水面區域，讓整幅宋畫海灣宛如活水！）
-    vec2 sampleUv = uv;
-    float waveHighlight = 0.0;
-    float ripLight = 0.0;
-    float ripInk = 0.0;
+    // 三層方向性宋畫水墨海湧（橫向波脊＋斜向湧浪＋細碎流紋）
+    float t = uTime * (1.2 + uSound * 0.8);
+    float nBase = vnoise(seaP * vec2(0.075, 0.055) + vec2(0.0, t * 0.14));
+    float swell1 = sin(seaP.y * 0.32 + seaP.x * 0.06 + nBase * 3.2 + t * 0.85);
+    float swell2 = cos(seaP.y * 0.56 - seaP.x * 0.14 + nBase * 2.4 - t * 0.65);
 
-    if (waterMask > 0.01) {
-      float t = uTime * (0.95 + uSound * 0.85);
-      float n = vnoise(vec2(uv.x * 16.0 - t * 0.22, perspZ * 2.2 + t * 0.35));
-      float w1 = sin(uv.x * 28.0 + perspZ * 5.2 - t * 1.45 + n * 2.4);
-      float w2 = cos(uv.x * -21.0 + perspZ * 4.1 - t * 1.15 + n * 2.0);
-      float rippleAmp = (0.0016 + uSound * 0.0022) * waterMask * (0.35 + depthT * 0.85);
+    // 細長水墨波鱗（近海快速掠過鏡頭，直接給予強烈速度感！）
+    float streakScale = mix(0.24, 0.17, clamp(uSpeedNorm, 0.0, 1.0));
+    float nFast = vnoise(seaP * vec2(0.28, streakScale) + vec2(nBase * 1.4, 0.0));
+    float waveH = swell1 * 0.45 + swell2 * 0.30 + (nFast - 0.5) * 0.55 * nearDetail;
 
-      sampleUv.x += (w1 * 0.65 + w2 * 0.35) * rippleAmp;
-      sampleUv.y += (w2 * 0.55 - w1 * 0.35) * rippleAmp * 0.55;
-      waveHighlight = smoothstep(0.45, 0.96, (w1 + w2) * 0.5 + (n - 0.5) * 0.5) * waterMask * (0.12 + depthT * 0.16);
+    // 估計近似水面斜率以計算天光波光反射
+    float slope = (swell1 * 0.55 + swell2 * 0.45) * midDetail + (nFast - 0.5) * 0.65 * nearDetail;
 
-      // 疊加大鵬掠海／點擊激起的實時同心圓液態波環
-      for (int i = 0; i < 4; i++) {
-        vec4 rp = uRipples[i];
-        if (rp.w > 0.01) {
-          vec2 dv = uv - rp.xy;
-          dv.x *= 1.78; // 依 16:9 比例與透視壓扁成真實海面透視橢圓
-          dv.y *= 3.4;
-          float d = length(dv);
-          float rad = rp.z * 0.22;
-          float env = exp(-pow((d - rad) * 14.0, 2.0)) * exp(-rp.z * 0.70) * rp.w * waterMask;
-          float wave = cos((d - rad) * 46.0) * env;
-          vec2 dir = dv / max(0.004, d);
-          sampleUv += dir * wave * 0.0045;
-          ripLight += max(wave, 0.0) * 0.36;
-          ripInk += max(-wave, 0.0) * 0.24;
-        }
+    // 宋畫青墨滄海色調：近深青墨 → 中段水墨蒼青 → 遠海柔亮宣紙天光
+    vec3 deepSea = mix(uInkColor, vec3(0.23, 0.31, 0.34), 0.68);
+    vec3 midSea = mix(uMistColor, vec3(0.56, 0.65, 0.67), 0.72);
+    vec3 horizonCol = mix(uMistColor, vec3(0.96, 0.95, 0.91), 0.72);
+
+    vec3 viewDir = normalize(toFrag);
+    float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 2.6);
+    vec3 col = mix(deepSea, midSea, clamp(fresnel * 0.78 + smoothstep(-0.6, 0.9, slope) * 0.25, 0.0, 1.0));
+
+    // 水墨波谷濃韻與波峰宣白柔光（呈現長長掠過的浪痕！）
+    float inkCrest = smoothstep(0.18, 0.75, -waveH) * nearDetail;
+    col = mix(col, deepSea * 0.74, inkCrest * 0.38);
+
+    float foamMask = smoothstep(0.46, 0.92, waveH + uSpeedNorm * 0.08) * (0.28 + nearDetail * 0.72);
+    col = mix(col, min(vec3(1.0), horizonCol + vec3(0.05)), foamMask * 0.46);
+
+    // 正前方遠海日暉在水面的閃耀金銀長帶（極大化海天遼闊感！）
+    float az = atan(viewDir.x, -viewDir.z);
+    float sunTrack = exp(-pow(az * 2.2, 2.0)) * smoothstep(14.0, 125.0, dist);
+    float glint = smoothstep(0.12, 0.78, slope + 0.25) * sunTrack;
+    col += vec3(0.13, 0.12, 0.095) * glint * (0.55 + 0.45 * midDetail);
+
+    // 1. 大鵬低飛海面投射之柔和移動翼影
+    vec2 dPeng = vWorldPos.xz - uPengWorldXZ;
+    float shScale = 1.0 + clamp(uPengAlt, 0.0, 12.0) * 0.18;
+    vec2 sd = vec2(dPeng.x / (3.2 * shScale), dPeng.y / (2.0 * shScale));
+    float shadow = exp(-dot(sd, sd)) * clamp(1.15 - uPengAlt / 10.5, 0.0, 0.85);
+    col = mix(col, deepSea * 0.52, shadow * 0.48);
+
+    // 2. 隨海浪向後奔退的 V 形水擊白浪波環（水擊三千里！）
+    float wakeLight = 0.0;
+    float wakeInk = 0.0;
+    for (int i = 0; i < 8; i++) {
+      vec4 wk = uWakes[i];
+      if (wk.w > 0.01) {
+        vec2 dw = vWorldPos.xz - wk.xy;
+        // 橢圓拉長呈現高速破水拖尾
+        dw.y *= 0.68;
+        float d = length(dw);
+        float rad = 0.8 + wk.z * 5.2;
+        float ring = exp(-pow((d - rad) * 0.72, 2.0)) * exp(-wk.z * 0.68) * wk.w;
+        float osc = cos((d - rad) * 2.4);
+        wakeLight += max(osc, 0.0) * ring * 0.68;
+        wakeInk += max(-osc, 0.0) * ring * 0.34;
+        // 中心水花亮白心
+        float splash = exp(-d * d * 0.18) * exp(-wk.z * 1.45) * wk.w;
+        wakeLight += splash * 0.72;
       }
     }
+    col = mix(col, vec3(0.98, 0.97, 0.94), clamp(wakeLight, 0.0, 0.78));
+    col = mix(col, deepSea * 0.60, clamp(wakeInk, 0.0, 0.38));
 
-    sampleUv = clamp(sampleUv, vec2(0.002), vec2(0.998));
-    vec3 col = texture2D(uPano, sampleUv).rgb;
-
-    // 疊加水波微光、浪環亮影
-    col = mix(col, min(vec3(1.0), col + vec3(0.11, 0.12, 0.11)), clamp(waveHighlight + ripLight, 0.0, 0.45));
-    col = mix(col, uInkColor * 1.15, clamp(ripInk, 0.0, 0.28));
-
-    // 2. 大鵬飛越海面時投射於水面的柔和移動墨影
-    if (uPengShadow > 0.01 && waterMask > 0.05) {
-      vec2 sd = (uv - uPengSeaUv) * vec2(12.5, 36.0);
-      float sh = exp(-dot(sd, sd)) * uPengShadow * waterMask;
-      col = mix(col, uInkColor * 0.95, sh * 0.26);
-    }
-
-    // 3. 高空微幅流動的極淡雲光（增添呼吸感而不遮山）
-    if (uv.y > 0.68) {
-      float cn = vnoise(vec2(uv.x * 5.5 - uTime * 0.035, uv.y * 4.5));
-      float skyWisp = smoothstep(0.55, 0.88, cn) * smoothstep(0.68, 0.92, uv.y);
-      col = mix(col, min(vec3(1.0), col + vec3(0.04, 0.04, 0.035)), skyWisp * 0.45);
-    }
+    // 3. 遠海與天際線 1:1 絲滑溶合（絕無生硬地平切邊，海天無際！）
+    float horizonFog = smoothstep(52.0, 215.0, dist);
+    col = mix(col, horizonCol, horizonFog);
 
     gl_FragColor = vec4(col, uOpacity);
   }
 `;
 
+// =========================================================================
+// 3. 離岸過渡長卷著色器（出海瞬間村舍拱橋緩緩向後退遠溶入雲水，歸岸時再從海霧浮現）
+// =========================================================================
+
+const DEPART_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const DEPART_FRAG = /* glsl */ `
+  uniform sampler2D uPano;
+  uniform float uOpacity;
+  uniform float uMistWash;
+  uniform vec3 uMistColor;
+  varying vec2 vUv;
+
+  void main() {
+    vec3 col = texture2D(uPano, vUv).rgb;
+    // 隨大鵬飛離岸口，長卷溫潤淡入海霧之中
+    col = mix(col, uMistColor, uMistWash * 0.55);
+    // 底部與頂部極柔淡邊，讓它與無盡 3D 海面天際完全無縫疊融
+    float edgeFade = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.86, 1.0, vUv.y));
+    gl_FragColor = vec4(col, uOpacity * edgeFade);
+  }
+`;
+
+// =========================================================================
+// 4. 程式手繪立體雲帶貼圖（高速飛掠鏡頭兩側的宣紙水墨飛雲）
+// =========================================================================
+
+function createInkCloudTexture() {
+  const w = 512;
+  const h = 192;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, w, h);
+
+  // 多團柔焦筆觸疊出長條流雲（上亮宣白、下緣極淡青灰）
+  const puffs = [
+    { x: 0.22, y: 0.54, rx: 0.18, ry: 0.30, a: 0.42 },
+    { x: 0.38, y: 0.46, rx: 0.24, ry: 0.38, a: 0.55 },
+    { x: 0.55, y: 0.50, rx: 0.26, ry: 0.36, a: 0.58 },
+    { x: 0.72, y: 0.54, rx: 0.20, ry: 0.30, a: 0.44 },
+    { x: 0.46, y: 0.62, rx: 0.32, ry: 0.24, a: 0.30 },
+  ];
+  for (const p of puffs) {
+    const cx = p.x * w;
+    const cy = p.y * h;
+    const r = p.rx * w;
+    g.save();
+    g.translate(cx, cy);
+    g.scale(1, p.ry / p.rx);
+    const grad = g.createRadialGradient(0, -r * 0.18, r * 0.05, 0, 0, r);
+    grad.addColorStop(0, `rgba(252, 250, 245, ${Math.min(0.95, p.a * 1.35)})`);
+    grad.addColorStop(0.48, `rgba(222, 230, 232, ${p.a * 0.92})`);
+    grad.addColorStop(0.78, `rgba(164, 178, 184, ${p.a * 0.48})`);
+    grad.addColorStop(1, 'rgba(164, 178, 184, 0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(0, 0, r, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class OceanWorld3D {
   constructor(scene) {
     this.scene = scene;
-    this.waterY = -2.35;
+    this.waterY = -3.2;
     this.root = new THREE.Group();
     this.root.visible = false;
     this.scene.add(this.root);
 
     this.time = 0;
     this.opacity = 0;
-    this.ripples = Array.from({ length: 4 }, () => ({ u: 0.55, v: 0.35, age: 10, strength: 0 }));
-    this.rippleCursor = 0;
+    this.travelX = 0;
+    this.travelZ = 0;
 
-    this._buildPanoramaBackdrop();
+    // 8 組隨海浪一同向後奔湧的水擊波環
+    this.wakes = Array.from({ length: 8 }, () => ({ x: 0, z: -20, age: 20, strength: 0 }));
+    this.wakeCursor = 0;
+
+    this._buildSkyHorizonDome();
+    this._buildEndlessOceanPlane();
+    this._buildDeparturePanorama();
+    this._buildPassingCloudBanks();
+    this._buildWindStreaks();
   }
 
-  _buildPanoramaBackdrop() {
-    // 寬闊微弧 3D 海灣全景畫幕（水平張角 124°、高度 64，寬螢幕與左右環顧皆零黑邊、自然包圍！）
-    const radius = 58.0;
-    const arcAngle = THREE.MathUtils.degToRad(124);
-    const height = 64.0;
-    const geo = new THREE.CylinderGeometry(radius, radius, height, 48, 12, true, Math.PI - arcAngle * 0.5, arcAngle);
+  _buildSkyHorizonDome() {
+    // 閉合 360° 全天穹球體：即使動態廣角展開至 62° 且大鵬大幅壓坡仰衝，蒼穹頂端亦完全無接縫！
+    const geo = new THREE.SphereGeometry(240, 48, 24);
     geo.scale(-1, 1, 1);
 
-    const placeholder = new THREE.DataTexture(new Uint8Array([235, 237, 235, 255]), 1, 1);
-    placeholder.needsUpdate = true;
-
-    this.panoMat = new THREE.ShaderMaterial({
+    this.skyMat = new THREE.ShaderMaterial({
       uniforms: {
-        uPano: { value: placeholder },
         uTime: { value: 0 },
         uOpacity: { value: 0 },
-        uSound: { value: 0 },
+        uTravelZ: { value: 0 },
+        uHeading: { value: 0 },
         uMistColor: { value: new THREE.Color(0.925, 0.933, 0.929) },
-        uInkColor: { value: new THREE.Color(0.15, 0.17, 0.18) },
-        uPengSeaUv: { value: new THREE.Vector2(0.55, 0.38) },
-        uPengShadow: { value: 0 },
-        uRipples: { value: this.ripples.map((r) => new THREE.Vector4(r.u, r.v, r.age, r.strength)) },
+        uInkColor: { value: new THREE.Color(0.15, 0.18, 0.20) },
       },
-      vertexShader: PANO_VERT,
-      fragmentShader: PANO_FRAG,
+      vertexShader: SKY_VERT,
+      fragmentShader: SKY_FRAG,
       transparent: true,
       depthWrite: false,
       side: THREE.FrontSide,
     });
 
-    const mesh = new THREE.Mesh(geo, this.panoMat);
-    mesh.position.set(0, 2.0, 8.2);
-    mesh.renderOrder = -20;
-    this.root.add(mesh);
+    this.skyDome = new THREE.Mesh(geo, this.skyMat);
+    this.skyDome.position.set(0, 0, 0);
+    this.skyDome.renderOrder = -30;
+    this.root.add(this.skyDome);
+  }
+
+  _buildEndlessOceanPlane() {
+    const geo = new THREE.PlaneGeometry(520, 440, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+
+    this.oceanMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+        uTravel: { value: new THREE.Vector2(0, 0) },
+        uSpeedNorm: { value: 0.6 },
+        uSound: { value: 0 },
+        uMistColor: { value: new THREE.Color(0.925, 0.933, 0.929) },
+        uInkColor: { value: new THREE.Color(0.15, 0.18, 0.20) },
+        uCamPos: { value: new THREE.Vector3(0, 2.5, 10) },
+        uPengWorldXZ: { value: new THREE.Vector2(0, -6) },
+        uPengAlt: { value: 5.0 },
+        uWakes: { value: this.wakes.map((w) => new THREE.Vector4(w.x, w.z, w.age, w.strength)) },
+      },
+      vertexShader: OCEAN_VERT,
+      fragmentShader: OCEAN_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+
+    this.oceanMesh = new THREE.Mesh(geo, this.oceanMat);
+    this.oceanMesh.position.set(0, this.waterY, -80);
+    this.oceanMesh.renderOrder = -22;
+    this.root.add(this.oceanMesh);
+  }
+
+  _buildDeparturePanorama() {
+    // 離岸瞬間的連貫水鄉海岸長卷：隨大鵬高速衝出港口，順勢向後退遠溶入雲水！
+    const radius = 58.0;
+    const arcAngle = THREE.MathUtils.degToRad(126);
+    const height = 60.0;
+    const geo = new THREE.CylinderGeometry(radius, radius, height, 44, 4, true, Math.PI - arcAngle * 0.5, arcAngle);
+    geo.scale(-1, 1, 1);
+
+    const placeholder = new THREE.DataTexture(new Uint8Array([235, 237, 235, 255]), 1, 1);
+    placeholder.needsUpdate = true;
+
+    this.departMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uPano: { value: placeholder },
+        uOpacity: { value: 0 },
+        uMistWash: { value: 0 },
+        uMistColor: { value: new THREE.Color(0.925, 0.933, 0.929) },
+      },
+      vertexShader: DEPART_VERT,
+      fragmentShader: DEPART_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+
+    this.departMesh = new THREE.Mesh(geo, this.departMat);
+    this.departMesh.position.set(0, 2.0, 8.2);
+    this.departMesh.renderOrder = -16;
+    this.root.add(this.departMesh);
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -196,75 +463,221 @@ export class OceanWorld3D {
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
       tex.generateMipmaps = true;
-      this.panoMat.uniforms.uPano.value = tex;
+      this.departMat.uniforms.uPano.value = tex;
     };
     img.src = './assets/sprites/ocean_panorama.jpg';
   }
 
+  _buildPassingCloudBanks() {
+    const tex = createInkCloudTexture();
+    const planeGeo = new THREE.PlaneGeometry(1, 1);
+    this.clouds = [];
+
+    // 16 層立體飛雲帶：分佈於左右開闊天際與高低雲層，留出中央視線走廊讓大鵬威儀毫無遮擋
+    for (let i = 0; i < 16; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(planeGeo, mat);
+      const side = i % 2 === 0 ? -1 : 1;
+      const isHigh = i % 3 === 0;
+      const x = isHigh ? (Math.random() - 0.5) * 95 : side * (16 + Math.random() * 52);
+      const y = isHigh ? 10 + Math.random() * 14 : -0.6 + Math.random() * 9.5;
+      const z = -155 + (i / 16) * 172;
+      const sx = isHigh ? 34 + Math.random() * 26 : 18 + Math.random() * 20;
+      const sy = sx * (0.28 + Math.random() * 0.12);
+      mesh.position.set(x, y, z);
+      mesh.scale.set(sx, sy, 1);
+      mesh.renderOrder = -8;
+      this.root.add(mesh);
+
+      this.clouds.push({
+        mesh,
+        mat,
+        baseX: x,
+        y,
+        z,
+        parallax: isHigh ? 0.42 : 0.78 + Math.random() * 0.35,
+        baseAlpha: isHigh ? 0.42 : 0.54,
+      });
+    }
+  }
+
+  _buildWindStreaks() {
+    // 72 條極致細雅的水墨流風氣線：自遠海向鏡頭高速疾掠，瞬間點燃御風九萬里的速度張力！
+    const count = 72;
+    this.windData = [];
+    const positions = new Float32Array(count * 2 * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    for (let i = 0; i < count; i++) {
+      // 避開正中心小範圍，集中於畫面中外側流過營造強烈速度隧道感
+      const ang = (i / count) * Math.PI * 2 + Math.random() * 0.3;
+      const rad = 5.5 + Math.random() * 28.0;
+      this.windData.push({
+        x: Math.cos(ang) * rad * 1.45,
+        y: Math.max(this.waterY + 0.6, 2.2 + Math.sin(ang) * rad * 0.58),
+        z: -95 + Math.random() * 112,
+        len: 4.5 + Math.random() * 7.5,
+        speedMul: 1.25 + Math.random() * 0.65,
+      });
+    }
+
+    this.windMat = new THREE.LineBasicMaterial({
+      color: 0xf4f3ec,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.windLines = new THREE.LineSegments(geo, this.windMat);
+    this.windLines.renderOrder = 6;
+    this.root.add(this.windLines);
+  }
+
   /**
-   * 將 3D 海面世界座標 (worldX, worldZ) 映射到全景圓柱 UV 上，
-   * 讓大鵬掠水波環與水面翼影精準對應於 3D 大鵬正下方！
+   * 於大鵬掠水或點擊海面處激起隨海浪向後奔湧的水擊波環
    */
-  worldToSeaUv(worldX, worldZ, cameraPos) {
-    const cx = 0;
-    const cz = 8.2;
-    const dx = worldX - cx;
-    const dz = worldZ - cz;
-    const horizDist = Math.max(2.0, Math.hypot(dx, dz));
-    const yaw = Math.atan2(dx, -dz);
-    const halfArc = THREE.MathUtils.degToRad(62);
-    const u = clamp(0.5 + yaw / (halfArc * 2), 0.04, 0.96);
-
-    const camY = cameraPos ? cameraPos.y : 2.2;
-    const dy = this.waterY - camY;
-    const hitY = camY + (dy / horizDist) * 58.0;
-    const v = clamp((hitY - (2.0 - 32.0)) / 64.0, 0.04, 0.62);
-    return { u, v };
+  addRippleAtWorld(worldX, worldZ, _cameraPos, strength = 1.25) {
+    const w = this.wakes[this.wakeCursor];
+    this.wakeCursor = (this.wakeCursor + 1) % this.wakes.length;
+    w.x = worldX;
+    w.z = worldZ;
+    w.age = 0.02;
+    w.strength = clamp(strength, 0.3, 1.8);
   }
 
-  addRippleAtWorld(worldX, worldZ, cameraPos, strength = 1.2) {
-    const { u, v } = this.worldToSeaUv(worldX, worldZ, cameraPos);
-    this.addRippleUv(u, v, strength);
-  }
-
-  addRippleUv(u, v, strength = 1.2) {
-    const r = this.ripples[this.rippleCursor];
-    this.rippleCursor = (this.rippleCursor + 1) % this.ripples.length;
-    r.u = clamp(u, 0.04, 0.96);
-    r.v = clamp(v, 0.04, 0.62);
-    r.age = 0.02;
-    r.strength = clamp(strength, 0.25, 1.8);
-  }
-
-  update({ dt, oceanProgress = 0, soundLevel = 0, mistColor, inkColor, pengWorldPos = null, pengShadow = 0, cameraPos = null }) {
+  update({
+    dt,
+    oceanProgress = 0,
+    departureBlend = 0, // 1 = 剛離岸可見村莊海灣長卷, 0 = 已衝入無盡遠海
+    forwardSpeed = 24,  // 大鵬向前高速飛行速度 (units/s)
+    lateralSpeed = 0,   // 大鵬側向壓坡切風橫移速度 (units/s)
+    headingRad = 0,     // 大鵬與相機當前朝向偏航
+    soundLevel = 0,
+    mistColor,
+    inkColor,
+    pengWorldPos = null,
+    cameraPos = null,
+  }) {
     this.time += dt;
-    const op = clamp((oceanProgress - 0.06) / 0.70, 0, 1);
+    const op = clamp((oceanProgress - 0.05) / 0.68, 0, 1);
     this.opacity = op * op * (3 - 2 * op);
     this.root.visible = this.opacity > 0.005;
     if (!this.root.visible) return;
 
-    this.panoMat.uniforms.uTime.value = this.time;
-    this.panoMat.uniforms.uOpacity.value = this.opacity;
-    this.panoMat.uniforms.uSound.value = soundLevel;
-    this.panoMat.uniforms.uMistColor.value.copy(mistColor);
-    this.panoMat.uniforms.uInkColor.value.copy(inkColor);
+    // 1. 累積虛擬海洋前進與側移里程（讓海浪、雲氣、遠山全數朝「大鵬飛行的反方向」一致奔退！）
+    const activeSpeed = forwardSpeed * this.opacity;
+    this.travelZ += activeSpeed * dt;
+    this.travelX += lateralSpeed * this.opacity * dt;
 
-    if (pengWorldPos && pengShadow > 0.01) {
-      const { u, v } = this.worldToSeaUv(pengWorldPos.x, pengWorldPos.z, cameraPos);
-      this.panoMat.uniforms.uPengSeaUv.value.set(u, v);
-      this.panoMat.uniforms.uPengShadow.value = pengShadow * this.opacity;
-    } else {
-      this.panoMat.uniforms.uPengShadow.value = 0;
+    const camX = cameraPos ? cameraPos.x : 0;
+    const camY = cameraPos ? cameraPos.y : 2.0;
+    const camZ = cameraPos ? cameraPos.z : 10;
+
+    // 閉合天穹球緊貼相機中心、無盡海面緊貼水平中心，實現真正無死角無限大洋
+    this.skyDome.position.set(camX, camY, camZ);
+    this.oceanMesh.position.set(camX, this.waterY, camZ - 75);
+
+    this.skyMat.uniforms.uTime.value = this.time;
+    this.skyMat.uniforms.uOpacity.value = this.opacity;
+    this.skyMat.uniforms.uTravelZ.value = this.travelZ;
+    this.skyMat.uniforms.uHeading.value = headingRad;
+    this.skyMat.uniforms.uMistColor.value.copy(mistColor);
+    this.skyMat.uniforms.uInkColor.value.copy(inkColor);
+
+    this.oceanMat.uniforms.uTime.value = this.time;
+    this.oceanMat.uniforms.uOpacity.value = this.opacity;
+    this.oceanMat.uniforms.uTravel.value.set(this.travelX, this.travelZ);
+    this.oceanMat.uniforms.uSpeedNorm.value = clamp((activeSpeed - 14) / 26, 0, 1.5);
+    this.oceanMat.uniforms.uSound.value = soundLevel;
+    this.oceanMat.uniforms.uMistColor.value.copy(mistColor);
+    this.oceanMat.uniforms.uInkColor.value.copy(inkColor);
+    if (cameraPos) this.oceanMat.uniforms.uCamPos.value.copy(cameraPos);
+
+    if (pengWorldPos) {
+      this.oceanMat.uniforms.uPengWorldXZ.value.set(pengWorldPos.x, pengWorldPos.z);
+      this.oceanMat.uniforms.uPengAlt.value = Math.max(0.2, pengWorldPos.y - this.waterY);
     }
 
-    const ripUniform = this.panoMat.uniforms.uRipples.value;
-    for (let i = 0; i < this.ripples.length; i++) {
-      const rp = this.ripples[i];
-      if (rp.strength > 0.01) {
-        rp.age += dt * 1.15;
-        if (rp.age > 3.6) rp.strength = 0;
+    // 2. 更新隨海浪向後高速奔退的水擊波環（z 隨 activeSpeed 向 +Z 疾退！）
+    const wakeArr = this.oceanMat.uniforms.uWakes.value;
+    for (let i = 0; i < this.wakes.length; i++) {
+      const w = this.wakes[i];
+      if (w.strength > 0.005) {
+        w.age += dt;
+        w.z += activeSpeed * dt;
+        w.x -= lateralSpeed * this.opacity * dt;
+        if (w.age > 5.5 || w.z > camZ + 28) w.strength = 0;
       }
-      ripUniform[i].set(rp.u, rp.v, rp.age, rp.strength);
+      wakeArr[i].set(w.x, w.z, w.age, w.strength);
     }
+
+    // 3. 離岸水鄉長卷：隨 departureBlend 優雅向後拉遠並淡出至海天雲霧中（出海不突兀、離岸有真實空間推進感！）
+    const depVis = clamp(departureBlend, 0, 1) * this.opacity;
+    this.departMesh.visible = depVis > 0.01;
+    if (this.departMesh.visible) {
+      const recede = 1.0 - clamp(departureBlend, 0, 1);
+      // 村莊海岸線隨大鵬前衝而向後下方滑退，營造「飛離水鄉、天海豁然開朗」的震撼推進感！
+      this.departMesh.position.set(camX * 0.4, 2.0 - recede * 11.5, camZ + recede * 22.0);
+      this.departMat.uniforms.uOpacity.value = depVis;
+      this.departMat.uniforms.uMistWash.value = recede;
+      this.departMat.uniforms.uMistColor.value.copy(mistColor);
+    }
+
+    // 4. 多層立體飛雲帶：由遠海 (-Z) 朝鏡頭 (+Z) 持續高速掠過，並隨轉彎反向橫移！
+    const cloudFade = this.opacity * clamp(1.0 - departureBlend * 0.55, 0.25, 1.0);
+    for (const c of this.clouds) {
+      c.z += activeSpeed * c.parallax * dt;
+      c.baseX -= lateralSpeed * this.opacity * c.parallax * 0.65 * dt;
+
+      if (c.z > camZ + 18) {
+        c.z = camZ - 155 - Math.random() * 25;
+        const side = Math.random() < 0.5 ? -1 : 1;
+        c.baseX = camX + (c.y > 9 ? (Math.random() - 0.5) * 105 : side * (16 + Math.random() * 54));
+      }
+      if (c.baseX < camX - 88) c.baseX += 176;
+      if (c.baseX > camX + 88) c.baseX -= 176;
+
+      c.mesh.position.set(c.baseX, c.y, c.z);
+      // 進場遠淡、臨近鏡頭柔隱，絕不突兀彈出
+      const distAhead = camZ - c.z;
+      const farFade = clamp((170 - distAhead) / 55, 0, 1);
+      const nearFade = clamp((distAhead - 2) / 18, 0, 1);
+      c.mat.opacity = c.baseAlpha * cloudFade * farFade * nearFade;
+    }
+
+    // 5. 高速流風氣線：沿飛行反方向由遠海直穿鏡頭兩側（俯衝加速時更清晰俐落！）
+    const speedFactor = clamp((activeSpeed - 12) / 26, 0, 1.35);
+    this.windMat.opacity = clamp(0.08 + speedFactor * 0.26, 0, 0.36) * this.opacity * (1.0 - departureBlend * 0.7);
+    const posAttr = this.windLines.geometry.attributes.position;
+    const arr = posAttr.array;
+    const stretch = 0.75 + speedFactor * 0.95;
+
+    for (let i = 0; i < this.windData.length; i++) {
+      const wd = this.windData[i];
+      wd.z += activeSpeed * wd.speedMul * dt;
+      wd.x -= lateralSpeed * this.opacity * 0.85 * dt;
+      if (wd.z > camZ + 14) {
+        wd.z = camZ - 95 - Math.random() * 24;
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 5.5 + Math.random() * 28.0;
+        wd.x = camX + Math.cos(ang) * rad * 1.45;
+        wd.y = Math.max(this.waterY + 0.7, 2.0 + Math.sin(ang) * rad * 0.58);
+      }
+      const len = wd.len * stretch;
+      const base = i * 6;
+      arr[base] = wd.x;
+      arr[base + 1] = wd.y;
+      arr[base + 2] = wd.z;
+      arr[base + 3] = wd.x + lateralSpeed * 0.03;
+      arr[base + 4] = wd.y;
+      arr[base + 5] = wd.z - len;
+    }
+    posAttr.needsUpdate = true;
   }
 }

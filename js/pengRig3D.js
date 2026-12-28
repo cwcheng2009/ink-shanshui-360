@@ -237,6 +237,14 @@ function createBodyPlumageTexture() {
     g.stroke();
   }
 
+  // 尾根區域（canvas 底部 y ∈ [h*0.76..h]）柔和收斂入深墨尾覆羽，確保後方跟拍視角流線俐落不顯圓球
+  const rumpGrad = g.createLinearGradient(0, h * 0.72, 0, h);
+  rumpGrad.addColorStop(0.0, 'rgba(34, 38, 44, 0.0)');
+  rumpGrad.addColorStop(0.45, 'rgba(34, 38, 44, 0.68)');
+  rumpGrad.addColorStop(1.0, 'rgba(22, 26, 30, 0.98)');
+  g.fillStyle = rumpGrad;
+  g.fillRect(0, h * 0.72, w, h * 0.28);
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
@@ -362,10 +370,10 @@ function createCurvedFeatherGeometry(width, length, archY = 0.08, twist = 0.0, s
  */
 function createAvianBodyGeometry() {
   const ctrl = [
-    { z: 1.02, y: -0.02, rx: 0.04, ry: 0.035 },  // 尾羽根部
-    { z: 0.78, y: -0.04, rx: 0.15, ry: 0.12 },   // 尾柄
-    { z: 0.48, y: -0.05, rx: 0.25, ry: 0.21 },   // 後腹
-    { z: 0.12, y: -0.04, rx: 0.33, ry: 0.30 },   // 飽滿胸廓主體
+    { z: 1.06, y: -0.01, rx: 0.03, ry: 0.025 },  // 尾羽根部
+    { z: 0.78, y: -0.02, rx: 0.11, ry: 0.085 },  // 俐落流線尾柄
+    { z: 0.48, y: -0.04, rx: 0.20, ry: 0.16 },   // 緊實後腹
+    { z: 0.12, y: -0.04, rx: 0.29, ry: 0.25 },   // 飽滿胸廓主體
     { z: -0.24, y: 0.01, rx: 0.31, ry: 0.28 },   // 寬闊雙肩
     { z: -0.54, y: 0.09, rx: 0.22, ry: 0.21 },   // 胸頸交界
     { z: -0.82, y: 0.22, rx: 0.145, ry: 0.145 }, // 優雅昂揚彎頸
@@ -655,7 +663,18 @@ export class PengRig3D {
       primaryMeshes.push({ mesh: feather, t, baseTipZ: tipCurlZ });
     }
 
-    this.wings[key] = { shoulder, wrist, primaryMeshes };
+    // 翼尖掛點（供 3D 翼尖流雲氣軌精準追蹤雙翼振翅與壓坡軌跡）
+    const tipAnchor = new THREE.Object3D();
+    tipAnchor.position.set(side * (outerSpan + 1.18), 0.14, 0.24);
+    wrist.add(tipAnchor);
+
+    this.wings[key] = { shoulder, wrist, primaryMeshes, tipAnchor };
+  }
+
+  getWingtipWorldPositions(outLeft, outRight) {
+    this.group.updateMatrixWorld(true);
+    this.wings.left.tipAnchor.getWorldPosition(outLeft);
+    this.wings.right.tipAnchor.getWorldPosition(outRight);
   }
 
   /**
@@ -669,6 +688,7 @@ export class PengRig3D {
     velocity,
     glideTarget = 0, // 0 = 積極振翅, 1 = 寬翼高空滑翔
     swoopTarget = 0, // 0 = 正常, 1 = 猛禽俯衝收翼
+    bankHint = 0,    // 額外氣動壓坡角（高速切風橫移時與航向一致壓坡！）
     opacity = 1,
     mistColor,
     oceanProgress = 0,
@@ -737,8 +757,8 @@ export class PengRig3D {
       const turnCrossY =
         this.prevForward.z * this.smoothedForward.x - this.prevForward.x * this.smoothedForward.z;
       const turnRate = turnCrossY / Math.max(0.008, dt);
-      const targetBank = clamp(-turnRate * 0.72, -0.74, 0.74);
-      this.smoothedBank += (targetBank - this.smoothedBank) * (1 - Math.exp(-dt * 3.8));
+      const targetBank = clamp(-turnRate * 0.72 + bankHint, -0.78, 0.78);
+      this.smoothedBank += (targetBank - this.smoothedBank) * (1 - Math.exp(-dt * 4.2));
 
       const zAxis = this.smoothedForward.clone().negate();
       const worldUp = new THREE.Vector3(0, 1, 0);
