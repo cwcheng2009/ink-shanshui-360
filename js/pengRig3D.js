@@ -259,10 +259,12 @@ function createBodyPlumageTexture() {
 const INK_BIRD_VERT = /* glsl */ `
   uniform float uTime;
   uniform float uFlutter; // 0 = 剛性軀幹/翼骨, >0 = 羽梢與飄尾隨風微顫幅度
+  uniform vec3 uRigOrigin;
   varying vec2 vUv;
   varying vec3 vNormalW;
   varying vec3 vViewDirW;
   varying float vDist;
+  varying float vRigDist;
 
   void main() {
     vUv = uv;
@@ -280,6 +282,8 @@ const INK_BIRD_VERT = /* glsl */ `
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vViewDirW = normalize(cameraPosition - wp.xyz);
     vDist = length(cameraPosition - wp.xyz);
+    // 距大鵬胸心的歸一化距離 (0 = 胸腹鷹首, 1 = 翼尖與鳳尾梢)，供「由心至翼凝實成羽」著色器使用
+    vRigDist = clamp(length(wp.xyz - uRigOrigin) / 3.6, 0.0, 1.0);
     gl_Position = projectionMatrix * mv;
   }
 `;
@@ -289,6 +293,7 @@ const INK_BIRD_FRAG = /* glsl */ `
   uniform float uHasMap;
   uniform vec3 uBaseColor;
   uniform float uOpacity;
+  uniform float uMaterialize; // 0 = 尚未凝實, 0..1 = 由胸心向雙翼與鳳尾有機凝結成羽！
   uniform vec3 uMistColor;
   uniform float uOcean;
 
@@ -296,10 +301,40 @@ const INK_BIRD_FRAG = /* glsl */ `
   varying vec3 vNormalW;
   varying vec3 vViewDirW;
   varying float vDist;
+  varying float vRigDist;
+
+  float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.5);
+    return fract(p.x * p.y);
+  }
+
+  float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
 
   void main() {
     vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(uBaseColor, 1.0);
     if (tex.a < 0.06) discard;
+
+    // 粒子凝實波前：僅在粒子已凝聚出完整大鵬形體後，由胸心一路向翼尖與鳳尾凝成實羽！
+    float matMask = 1.0;
+    float matGlow = 0.0;
+    if (uMaterialize < 0.995) {
+      float n = vnoise(vUv * 18.0) * 0.65 + vnoise(vUv * 38.0) * 0.35;
+      float field = vRigDist * 0.72 + n * 0.34;
+      float cut = uMaterialize * 1.18;
+      if (field > cut + 0.05) discard;
+      matMask = 1.0 - smoothstep(cut - 0.09, cut + 0.05, field);
+      matGlow = smoothstep(cut - 0.16, cut, field) * (1.0 - smoothstep(0.90, 1.0, uMaterialize));
+    }
 
     vec3 N = normalize(gl_FrontFacing ? vNormalW : -vNormalW);
     vec3 V = normalize(vViewDirW);
@@ -320,11 +355,17 @@ const INK_BIRD_FRAG = /* glsl */ `
     col = mix(col, col * 0.72 + bounce * 0.34, under * 0.28);
     col += mix(uMistColor, vec3(0.98, 0.93, 0.92), 0.32) * fres * 0.22;
 
+    // 凝實邊緣泛出極細雅的桃金墨光（與匯入的粒子自然銜接！）
+    if (matGlow > 0.01) {
+      vec3 sparkCol = mix(vec3(0.95, 0.76, 0.80), vec3(0.98, 0.93, 0.82), 0.45);
+      col = mix(col, sparkCol, matGlow * 0.58);
+    }
+
     // 飛向極遠外海時自然融入淡雅海天遠色
     float aerial = smoothstep(22.0, 62.0, vDist) * 0.38;
     col = mix(col, mix(uMistColor, vec3(0.87, 0.89, 0.90), 0.5), aerial);
 
-    gl_FragColor = vec4(col, tex.a * uOpacity);
+    gl_FragColor = vec4(col, tex.a * uOpacity * matMask);
   }
 `;
 
@@ -508,6 +549,8 @@ export class PengRig3D {
           uHasMap: { value: tex ? 1.0 : 0.0 },
           uBaseColor: { value: new THREE.Color(baseHex) },
           uOpacity: { value: 1.0 },
+          uMaterialize: { value: 1.0 },
+          uRigOrigin: { value: new THREE.Vector3(0, 0, 0) },
           uMistColor: { value: new THREE.Color(0.925, 0.933, 0.929) },
           uOcean: { value: 0.0 },
           uTime: { value: 0.0 },
@@ -678,6 +721,154 @@ export class PengRig3D {
   }
 
   /**
+   * 直接從 3D 大鵬真實展翼幾何表面採樣高密度粒子目標點（含真實墨色、白胸與桃紅羽尖色），
+   * 讓「魚變鳥」時 2,800 顆粒子能 1:1 精準凝聚成清晰可辨的立體粒子大鵬輪廓！
+   */
+  sampleSurfaceParticles(count = 2800) {
+    // 先擺出經典展翼滑翔姿態，以利採樣大氣舒展的雙翼與鳳尾輪廓
+    for (const side of [-1, 1]) {
+      const w = side < 0 ? this.wings.left : this.wings.right;
+      w.shoulder.rotation.order = 'YXZ';
+      w.shoulder.rotation.set(-0.07, side * -0.06, side * 0.24);
+      w.wrist.rotation.order = 'YXZ';
+      w.wrist.rotation.set(-0.04, side * -0.06, side * -0.14);
+    }
+    this.bodyRoot.position.set(0, 0, 0);
+    this.bodyRoot.rotation.set(0, 0, 0);
+    this.group.position.set(0, 0, 0);
+    this.group.quaternion.identity();
+    this.group.scale.setScalar(1);
+    this.group.updateMatrixWorld(true);
+
+    // 預讀各部位手繪 Canvas 貼圖像素，讓每顆目標粒子帶回精準的水墨／白鱗／桃紅色彩
+    const readCanvas = (tex) => {
+      if (!tex || !tex.image) return null;
+      const img = tex.image;
+      const ctx = img.getContext('2d');
+      return { w: img.width, h: img.height, data: ctx.getImageData(0, 0, img.width, img.height).data };
+    };
+    const texCache = new Map([
+      [this.primaryTex, readCanvas(this.primaryTex)],
+      [this.secondaryTex, readCanvas(this.secondaryTex)],
+      [this.tailTex, readCanvas(this.tailTex)],
+      [this.covertTex, readCanvas(this.covertTex)],
+      [this.bodyTex, readCanvas(this.bodyTex)],
+    ]);
+
+    const entries = [];
+    let totalWeight = 0;
+    const vA = new THREE.Vector3();
+    const vB = new THREE.Vector3();
+    const vC = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const ac = new THREE.Vector3();
+    const cross = new THREE.Vector3();
+
+    this.group.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry) return;
+      const geo = obj.geometry;
+      const pos = geo.attributes.position;
+      const uv = geo.attributes.uv;
+      const index = geo.index;
+      if (!pos) return;
+      const texObj = obj.material?.uniforms?.uMap?.value || null;
+      const pix = texObj ? texCache.get(texObj) : null;
+      const triCount = index ? index.count / 3 : pos.count / 3;
+      const tris = [];
+      let areaSum = 0;
+      for (let t = 0; t < triCount; t++) {
+        const i0 = index ? index.getX(t * 3) : t * 3;
+        const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+        vA.fromBufferAttribute(pos, i0).applyMatrix4(obj.matrixWorld);
+        vB.fromBufferAttribute(pos, i1).applyMatrix4(obj.matrixWorld);
+        vC.fromBufferAttribute(pos, i2).applyMatrix4(obj.matrixWorld);
+        ab.subVectors(vB, vA);
+        ac.subVectors(vC, vA);
+        const area = cross.crossVectors(ab, ac).length() * 0.5;
+        if (area < 1e-6) continue;
+        areaSum += area;
+        tris.push({ i0, i1, i2, cum: areaSum });
+      }
+      if (areaSum > 0 && tris.length) {
+        // 軀幹與鷹首略加權，讓鳥頭、白胸與雙翼主脊在粒子階段就極度清晰可辨！
+        const isBody = texObj === this.bodyTex;
+        const weight = areaSum * (isBody ? 1.85 : 1.0);
+        totalWeight += weight;
+        entries.push({ obj, pos, uv, pix, tris, areaSum, weight });
+      }
+    });
+
+    const out = [];
+    const pW = new THREE.Vector3();
+    for (let i = 0; i < count && entries.length; i++) {
+      // 依面積權重抽選一個 Mesh 及其三角形，直到抽到不透明羽毛區域
+      let picked = null;
+      for (let tries = 0; tries < 10; tries++) {
+        let rw = Math.random() * totalWeight;
+        let entry = entries[entries.length - 1];
+        for (const e of entries) {
+          rw -= e.weight;
+          if (rw <= 0) {
+            entry = e;
+            break;
+          }
+        }
+        // 二分搜尋抽三角形
+        const ra = Math.random() * entry.areaSum;
+        let lo = 0;
+        let hi = entry.tris.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (entry.tris[mid].cum < ra) lo = mid + 1;
+          else hi = mid;
+        }
+        const tri = entry.tris[lo];
+        let u1 = Math.random();
+        let u2 = Math.random();
+        if (u1 + u2 > 1) {
+          u1 = 1 - u1;
+          u2 = 1 - u2;
+        }
+        const u0 = 1 - u1 - u2;
+
+        let cr = 0.16;
+        let cg = 0.18;
+        let cb = 0.20;
+        if (entry.pix && entry.uv) {
+          const uu = u0 * entry.uv.getX(tri.i0) + u1 * entry.uv.getX(tri.i1) + u2 * entry.uv.getX(tri.i2);
+          const vv = u0 * entry.uv.getY(tri.i0) + u1 * entry.uv.getY(tri.i1) + u2 * entry.uv.getY(tri.i2);
+          const px = clamp(Math.floor(((uu % 1 + 1) % 1) * (entry.pix.w - 1)), 0, entry.pix.w - 1);
+          const py = clamp(Math.floor((1 - clamp(vv, 0, 1)) * (entry.pix.h - 1)), 0, entry.pix.h - 1);
+          const off = (py * entry.pix.w + px) * 4;
+          if (entry.pix.data[off + 3] < 68 && tries < 8) continue;
+          cr = entry.pix.data[off] / 255;
+          cg = entry.pix.data[off + 1] / 255;
+          cb = entry.pix.data[off + 2] / 255;
+        }
+
+        vA.fromBufferAttribute(entry.pos, tri.i0);
+        vB.fromBufferAttribute(entry.pos, tri.i1);
+        vC.fromBufferAttribute(entry.pos, tri.i2);
+        pW.set(
+          u0 * vA.x + u1 * vB.x + u2 * vC.x,
+          u0 * vA.y + u1 * vB.y + u2 * vC.y,
+          u0 * vA.z + u1 * vB.z + u2 * vC.z
+        ).applyMatrix4(entry.obj.matrixWorld);
+
+        const coreDist = clamp(Math.hypot(pW.x, pW.y * 1.1, pW.z + 0.15) / 3.55, 0, 1);
+        picked = { x: pW.x, y: pW.y, z: pW.z, r: cr, g: cg, b: cb, coreDist };
+        break;
+      }
+      if (picked) out.push(picked);
+    }
+
+    // 依「胸心鷹首 → 內翼 → 外翼與桃紅鳳尾」排序，讓凝聚順序富有生命張力！
+    out.sort((a, b) => a.coreDist - b.coreDist);
+    return out;
+  }
+
+  /**
    * 依真實鳥類生物力學更新兩段雙翼振翅、腕部收折、拱翼滑翔與尾羽控制，
    * 並嚴格對齊真實 3D 飛行速度切線與轉彎壓坡側傾！
    */
@@ -690,6 +881,7 @@ export class PengRig3D {
     swoopTarget = 0, // 0 = 正常, 1 = 猛禽俯衝收翼
     bankHint = 0,    // 額外氣動壓坡角（高速切風橫移時與航向一致壓坡！）
     opacity = 1,
+    materialize = 1, // 0..1 粒子凝聚成實羽進度
     mistColor,
     oceanProgress = 0,
   }) {
@@ -780,6 +972,8 @@ export class PengRig3D {
     for (const mat of this.materials) {
       mat.uniforms.uTime.value = time;
       mat.uniforms.uOpacity.value = opacity;
+      mat.uniforms.uMaterialize.value = materialize;
+      mat.uniforms.uRigOrigin.value.copy(position);
       mat.uniforms.uMistColor.value.copy(mistColor);
       mat.uniforms.uOcean.value = oceanProgress;
     }

@@ -1405,8 +1405,8 @@ export class InkAtmosphere {
         m.t = 0;
       }
     } else if (m.phase === 'morph') {
-      // 第三幕：慢韻墨粒幻化（巨鯤自尾至首緩緩解構為 1,400 顆水墨、流金與桃紅粒子，於高空太極旋舞再凝結為展翅大鵬，持續 4.2 秒）
-      const dur = 4.2;
+      // 第三幕：四幕粒子凝聚幻化（巨鯤崩解化粒 → 流墨匯聚 → 2,800 顆粒子凝鵬成形 → 實羽有機結晶，持續 4.4 秒）
+      const dur = 4.4;
       const p = clamp(m.t / dur, 0, 1);
       m.x += m.dir * 0.018 * dt - yawDelta * 0.0015;
       m.y = 0.35 - Math.sin(p * Math.PI * 0.5) * 0.055 + Math.sin(this.time * 1.6) * 0.007;
@@ -1558,8 +1558,8 @@ export class InkAtmosphere {
     const m = this.myth;
     const [ir, ig, ib] = this.inkColor.map(Math.round);
 
-    // 幻化初段（前 1.85 秒）巨鯤緩緩解構化為漫天墨粒，把身形交棒給旋轉水墨與桃紅粒子
-    const morphFade = m.phase === 'morph' ? clamp(1 - m.t / 1.85, 0, 1) : 1;
+    // 幻化第一幕（前 1.45 秒）巨鯤緩緩解構化為漫天墨粒，把身形交棒給旋轉凝聚的水墨與桃紅粒子
+    const morphFade = m.phase === 'morph' ? clamp(1 - m.t / 1.45, 0, 1) : 1;
     if (morphFade <= 0.01) return;
 
     const baseX = m.x * w;
@@ -1786,7 +1786,7 @@ export class InkAtmosphere {
     const flapPhase = this.time * 2.9;
     const rot = -0.05 + Math.sin(flapPhase) * 0.04;
 
-    const morphProgress = m.phase === 'morph' ? clamp(m.t / 4.2, 0, 1) : 1;
+    const morphProgress = m.phase === 'morph' ? clamp(m.t / 4.4, 0, 1) : 1;
     // 化鵬進入飛出大海階段後，剩餘粒子在 1.4 秒內優雅融進羽翼與長風裡
     const postFade = m.phase !== 'morph' ? clamp(1 - m.t / 1.4, 0, 1) : 1;
     if (postFade <= 0.01) {
