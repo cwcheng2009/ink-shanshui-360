@@ -695,12 +695,18 @@ landmarkBtns.forEach((btn) => {
   });
 });
 
-window.addEventListener('resize', () => {
+function handleViewportResize() {
   engine.resize();
   fluid.resize();
   atmosphere.resize();
   kunpeng3D.resize();
-});
+}
+
+window.addEventListener('resize', handleViewportResize);
+window.addEventListener('orientationchange', () => setTimeout(handleViewportResize, 120));
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', handleViewportResize);
+}
 
 // ========================
 // 主渲染迴圈

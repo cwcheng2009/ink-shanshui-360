@@ -138,8 +138,10 @@ const SKY_FRAG = /* glsl */ `
     vec3 col = mix(uHorizonCol, uMidSkyCol, smoothstep(0.0, 0.19, elev));
     col = mix(col, uZenithCol, smoothstep(0.16, 0.62, elev));
 
-    // 正前方遠海破雲柔光暈（初晴柔暉／金霞紅暉／月映銀暈）
-    float sunGlow = exp(-pow(az * 1.45, 2.0)) * exp(-pow((elev - 0.085) * 5.6, 2.0));
+    // 正前方遠海破雲柔光暈（初晴柔暉／金霞紅暉／月映銀暈；避免 pow(負值, 2.0) 於行動端 GPU 產生 NaN）
+    float azG = az * 1.45;
+    float elG = (elev - 0.085) * 5.6;
+    float sunGlow = exp(-(azG * azG)) * exp(-(elG * elG));
     col += uSunTint * (0.095 + (1.0 - uMoonVis) * 0.04) * sunGlow;
 
     // 月映天池境域：遠海天際升起一輪溫潤宣銀滿月與柔月華！
@@ -253,7 +255,7 @@ const OCEAN_FRAG = /* glsl */ `
     float slope = (swell1 * 0.55 + swell2 * 0.45) * midDetail + (nFast - 0.5) * 0.65 * nearDetail;
 
     vec3 viewDir = normalize(toFrag);
-    float fresnel = pow(1.0 - clamp(abs(viewDir.y), 0.0, 1.0), 2.5);
+    float fresnel = pow(max(0.0001, 1.0 - clamp(abs(viewDir.y), 0.0, 1.0)), 2.5);
     vec3 col = mix(uDeepSea, uMidSea, clamp(fresnel * 0.78 + smoothstep(-0.6, 0.9, slope) * 0.25, 0.0, 1.0));
 
     float inkCrest = smoothstep(0.18, 0.75, -waveH) * nearDetail;
@@ -264,7 +266,8 @@ const OCEAN_FRAG = /* glsl */ `
 
     // 遠海日金／月銀波光長帶
     float az = atan(viewDir.x, -viewDir.z);
-    float sunTrack = exp(-pow(az * 2.1, 2.0)) * smoothstep(14.0, 128.0, dist);
+    float azT = az * 2.1;
+    float sunTrack = exp(-(azT * azT)) * smoothstep(14.0, 128.0, dist);
     float glint = smoothstep(0.10, 0.76, slope + 0.26) * sunTrack;
     col += uSunTint * 0.18 * glint * (0.55 + 0.45 * midDetail);
 
@@ -285,7 +288,8 @@ const OCEAN_FRAG = /* glsl */ `
         dw.y *= 0.68;
         float d = length(dw);
         float rad = 0.8 + wk.z * 5.2;
-        float ring = exp(-pow((d - rad) * 0.72, 2.0)) * exp(-wk.z * 0.68) * wk.w;
+        float rd = (d - rad) * 0.72;
+        float ring = exp(-(rd * rd)) * exp(-wk.z * 0.68) * wk.w;
         float osc = cos((d - rad) * 2.4);
         wakeLight += max(osc, 0.0) * ring * 0.68;
         wakeInk += max(-osc, 0.0) * ring * 0.34;
@@ -375,11 +379,12 @@ const ISLAND_FRAG = /* glsl */ `
     // 山脊與崖面點苔松林濃墨筆觸
     col = mix(col, deepInk * 0.62, ridgeDot * 0.68);
     // 山腰留白雲帶（宋畫招牌「雲斷山腰」，徹底打破生硬山體塊面感！）
-    float waistMist = exp(-pow((hNorm - 0.34) * 5.2, 2.0)) * smoothstep(0.32, 0.78, strata);
+    float wmD = (hNorm - 0.34) * 5.2;
+    float waistMist = exp(-(wmD * wmD)) * smoothstep(0.32, 0.78, strata);
     col = mix(col, uHorizonCol, waistMist * 0.56);
 
     // 迎光面吃進日霞／月銀微光邊緣
-    float rim = pow(1.0 - clamp(abs(dot(N, normalize(uCamPos - vWorldPos))), 0.0, 1.0), 2.5);
+    float rim = pow(max(0.0001, 1.0 - clamp(abs(dot(N, normalize(uCamPos - vWorldPos))), 0.0, 1.0)), 2.5);
     col += uSunTint * rim * 0.18 * hNorm;
 
     // 山腳柔和溶入海霧

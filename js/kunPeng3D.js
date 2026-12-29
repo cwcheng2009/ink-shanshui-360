@@ -50,7 +50,7 @@ const SCULPTED_VERT = /* glsl */ `
       float tailW = aAnim.w;
 
       // 3D 橫向 S 型游動擺尾（Z 軸真正立體左右擺動，而非紙片平面位移！）
-      float bodyFlex = pow(u, 1.45);
+      float bodyFlex = pow(max(0.0001, u), 1.45);
       float swimPhase = uFlapPhase - u * 4.5;
       float swayZ = sin(swimPhase) * 0.24 * uFlapAmp * bodyFlex;
       float swayY = cos(swimPhase * 0.65) * 0.045 * uFlapAmp * bodyFlex;
@@ -95,7 +95,7 @@ const SCULPTED_VERT = /* glsl */ `
       float tw = aAnim.z;    // 鳳尾飄帶權重
       float dist = aAnim.w;  // 距軀幹核心之歸一化翼展距離
 
-      float flex = pow(dist, 1.55);
+      float flex = pow(max(0.0001, dist), 1.55);
       // 由肩至羽尖帶有優雅氣動波浪延遲
       float strokeL = sin(uFlapPhase - dist * 1.15 + 0.14);
       float strokeR = sin(uFlapPhase - dist * 1.15);
@@ -245,12 +245,12 @@ const SCULPTED_FRAG = /* glsl */ `
 
     // 3. 3D 雕塑輪廓光（僅作用於實心體積內側，不使羽尖邊緣泛白）
     float solidEdgeMask = smoothstep(0.35, 0.88, tex.a);
-    float fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 3.1) * solidEdgeMask;
+    float fres = pow(max(0.0001, 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0)), 3.1) * solidEdgeMask;
     vec3 rimCol = mix(uMistColor, vec3(0.96, 0.94, 0.91), 0.25);
 
     // 4. 濕潤水光高光（巨鯤破水而出時背脊滑過一道水潤光澤）
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 28.0) * uWetSpec * solidEdgeMask * smoothstep(0.15, 0.85, N.y + 0.3);
+    float spec = pow(max(dot(N, H), 0.0001), 28.0) * uWetSpec * solidEdgeMask * smoothstep(0.15, 0.85, N.y + 0.3);
 
     vec3 col = tex.rgb * shadowShade;
     col = mix(col, col * 0.72 + bounceCol * 0.34, underMask * (0.22 + uOcean * 0.14) * solidEdgeMask);
@@ -429,7 +429,7 @@ export class KunPeng3D {
         alpha: true,
         antialias: true,
         powerPreference: 'high-performance',
-        premultipliedAlpha: false,
+        premultipliedAlpha: true,
       });
     } catch (err) {
       console.warn('[KunPeng3D] WebGL 初始化失敗，將自動沿用 2D 渲染：', err);

@@ -1190,12 +1190,15 @@ export class InkAtmosphere {
       c.offsetY *= Math.exp(-dt * 1.1);
       c.disperse = Math.max(0, c.disperse - dt * 0.38);
 
-      const alpha = clamp(c.alpha * globalBoost * (1 - c.disperse * 0.72), 0, 0.82);
+      const isPortrait = w < h;
+      const portraitAlphaScale = isPortrait ? 0.52 : 1.0;
+      const alpha = clamp(c.alpha * globalBoost * portraitAlphaScale * (1 - c.disperse * 0.72), 0, isPortrait ? 0.42 : 0.82);
       if (alpha < 0.008) continue;
 
       const scaleBreath = 1 + snd.bass * 0.6 + soundLevel * 0.28 + seam * 0.42;
-      const drawW = w * c.scaleX * scaleBreath;
-      const drawH = h * c.scaleY * (1 + snd.bass * 0.52 + seam * 0.35);
+      const baseRef = isPortrait ? Math.min(w, h) : w;
+      const drawW = baseRef * c.scaleX * scaleBreath;
+      const drawH = (isPortrait ? Math.min(w, h) * 0.65 : h) * c.scaleY * (1 + snd.bass * 0.52 + seam * 0.35);
 
       ctx.save();
       ctx.globalAlpha = alpha;

@@ -349,7 +349,7 @@ const INK_BIRD_FRAG = /* glsl */ `
     vec3 bounce = mix(vec3(0.78, 0.83, 0.85), vec3(0.68, 0.76, 0.80), uOcean);
 
     // 柔和宣紙輪廓光（Fresnel Rim）拉出立體羽層分界
-    float fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.6) * smoothstep(0.25, 0.85, tex.a);
+    float fres = pow(max(0.0001, 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0)), 2.6) * smoothstep(0.25, 0.85, tex.a);
 
     vec3 col = tex.rgb * shade;
     col = mix(col, col * 0.72 + bounce * 0.34, under * 0.28);

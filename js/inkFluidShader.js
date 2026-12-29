@@ -9,7 +9,11 @@ void main() {
 `;
 
 const FRAG_SRC = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
+#else
+precision mediump float;
+#endif
 
 varying vec2 vUv;
 
@@ -115,8 +119,12 @@ void main() {
   // screenUv.y: 0 = 畫面頂端, 1 = 畫面底端
   vec2 suv = vec2(vUv.x, 1.0 - vUv.y);
   float aspect = uRes.x / max(1.0, uRes.y);
+  // 手機直屏 (aspect < 1) 時保持與橫屏一致的細緻水紋與捲煙頻率，杜絕單一巨大白霧團或寬條紋遮蔽半個畫面！
+  float waterAspect = max(aspect, 1.20);
+  float smokeAspect = max(aspect, 1.45);
+  bool isPortrait = aspect < 0.85;
 
-  vec3 col = vec3(0.0);
+  vec3 wPremul = vec3(0.0);
   float alpha = 0.0;
 
   // ==========================================================
@@ -130,7 +138,7 @@ void main() {
   if (waterMask > 0.002) {
     float wy = max(0.015, suv.y - (horizonY - 0.02));
     float perspZ = 0.44 / wy;
-    vec2 wp = vec2((suv.x - 0.5) * aspect * perspZ - uYawScroll * 2.6, perspZ * 1.12);
+    vec2 wp = vec2((suv.x - 0.5) * waterAspect * perspZ - uYawScroll * 2.6, perspZ * 1.12);
 
     float sndEnergy = clamp(uSoundLevel * 1.35 + uGust * 0.42, 0.0, 1.65);
     float tw = uTime * (0.68 + sndEnergy * 0.95);
@@ -150,7 +158,9 @@ void main() {
         dv.y *= 2.85;
         float dist = length(dv);
         float radius = rp.z * 0.24;
-        float ringEnv = exp(-pow((dist - radius) * 14.0, 2.0)) * exp(-rp.z * 0.72) * rp.w;
+        // 絕不使用 pow(負值, 2.0)，避免 iOS Metal / Android GPU 產生 NaN 導致整個下半畫面變白塊！
+        float ringD = (dist - radius) * 14.0;
+        float ringEnv = exp(-(ringD * ringD)) * exp(-rp.z * 0.72) * rp.w;
         float waveSlope = cos((dist - radius) * 44.0) * ringEnv;
         vec2 dir = dv / max(0.002, dist);
         ripGradX += dir.x * waveSlope * 1.55;
@@ -162,30 +172,31 @@ void main() {
     float gz = (hz - h0) * 2.35 + ripGradY;
 
     float nearWeight = smoothstep(horizonY, 0.96, suv.y);
-    float activeVis = (0.09 + sndEnergy * 0.96) * waterMask;
+    float activeVis = (0.08 + sndEnergy * (isPortrait ? 0.62 : 0.88)) * waterMask;
 
     float patchMod = fbm3(wp * 0.65 + vec2(tw * 0.15, -tw * 0.12));
-    float crestLight = smoothstep(0.16, 0.68, gz * 0.85 + gx * 0.42) * (0.45 + patchMod * 0.85);
-    float sparkle = pow(clamp(gz * 0.95 + gx * 0.35, 0.0, 1.0), 2.4) * (0.28 + uHigh * 1.15);
-    float troughInk = smoothstep(0.14, 0.66, -gz * 0.82 - gx * 0.38) * (0.45 + (1.0 - patchMod) * 0.75);
+    float crestLight = smoothstep(0.20, 0.72, gz * 0.85 + gx * 0.42) * (0.42 + patchMod * 0.75);
+    float spkBase = clamp(gz * 0.95 + gx * 0.35, 0.0, 1.0);
+    float sparkle = (spkBase * spkBase * sqrt(spkBase + 0.0001)) * (0.24 + uHigh * 0.95);
+    float troughInk = smoothstep(0.16, 0.68, -gz * 0.82 - gx * 0.38) * (0.45 + (1.0 - patchMod) * 0.75);
 
-    vec3 lightCol = min(vec3(1.0), uMistColor + vec3(0.09));
+    vec3 lightCol = min(vec3(1.0), uMistColor + vec3(0.07));
     vec3 inkCol = uInkColor;
 
-    float lightAlpha = (crestLight * 0.26 + sparkle * 0.28) * activeVis * (0.55 + nearWeight * 0.55);
-    float inkAlpha = troughInk * 0.22 * activeVis * (0.45 + nearWeight * 0.6);
+    float lightAlpha = (crestLight * 0.22 + sparkle * 0.22) * activeVis * (0.50 + nearWeight * 0.50);
+    float inkAlpha = troughInk * 0.20 * activeVis * (0.45 + nearWeight * 0.55);
 
-    float wTotalA = clamp(lightAlpha + inkAlpha, 0.0, 0.55);
-    vec3 wCol = (lightCol * lightAlpha + inkCol * inkAlpha) / max(0.0001, lightAlpha + inkAlpha);
-
-    col = wCol;
+    float rawSum = lightAlpha + inkAlpha;
+    float wTotalA = clamp(rawSum, 0.0, isPortrait ? 0.36 : 0.48);
+    float normScale = rawSum > wTotalA && rawSum > 0.0001 ? (wTotalA / rawSum) : 1.0;
+    wPremul = (lightCol * lightAlpha + inkCol * inkAlpha) * normScale;
     alpha = wTotalA;
   }
 
   // ==========================================================
-  // B. 輕盈清透的真煙流體（平時保持山水清晰不遮霧；麥克風發聲或轉景接縫時自然湧動）
+  // B. 輕盈清透的真煙流體（呈現嫋嫋捲煙絲縷，絕不形成整片白霧遮蔽山水！）
   // ==========================================================
-  vec2 sp = vec2(suv.x * aspect * 1.42 - uYawScroll * 0.72, suv.y * 1.55);
+  vec2 sp = vec2(suv.x * smokeAspect * 1.65 - uYawScroll * 0.72, suv.y * 1.85);
 
   vec2 toPtr = suv - uPointer;
   toPtr.x *= aspect;
@@ -200,41 +211,49 @@ void main() {
     fbm4(sp + vec2(5.2 - tSmoke * 0.28, 1.3 + tSmoke * 0.56))
   );
 
-  float curlGain = 1.42 + uMid * 1.7 + uHigh * 1.2 + uGust * 1.1;
+  float curlGain = 1.48 + uMid * 1.7 + uHigh * 1.2 + uGust * 1.1;
   vec2 r = vec2(
     fbm4(sp + curlGain * q + vec2(1.7 + tSmoke * 0.36, 9.2 + tSmoke * 0.68)),
     fbm4(sp + curlGain * q + vec2(8.3 - tSmoke * 0.31, 2.8 + tSmoke * 0.78))
   );
 
   float riseSpeed = tSmoke * (0.52 + uBass * 1.45);
-  float f = fbm4(sp + (1.35 + uBass * 1.35) * r + vec2(0.0, riseSpeed));
+  float f = fbm4(sp + (1.40 + uBass * 1.35) * r + vec2(0.0, riseSpeed));
 
-  float smokeCore = smoothstep(0.46, 0.86, f);
-  float smokeWisps = smoothstep(0.52, 0.88, length(r) * 0.72 + f * 0.38);
-  float smokeDensity = mix(smokeCore, smokeWisps, 0.48 + uHigh * 0.35);
+  // 以流線脊絲 (ridge filaments) 與高閾值雲核交織出通透留白的捲煙，杜絕大面積均勻白塊！
+  float smokeCore = smoothstep(0.56, 0.88, f);
+  float ridge = 1.0 - abs(f * 2.0 - 1.12);
+  float wispStrands = clamp(ridge, 0.0, 1.0);
+  wispStrands = wispStrands * wispStrands * wispStrands * smoothstep(0.42, 0.74, f);
+  float curlHighlight = smoothstep(0.76, 1.08, length(r)) * smoothstep(0.48, 0.80, f);
+  float smokeDensity = clamp(smokeCore * 0.65 + wispStrands * (0.52 + uHigh * 0.25) + curlHighlight * 0.35, 0.0, 1.0);
 
-  smokeDensity *= (1.0 - ptrInf * 0.76);
+  smokeDensity *= (1.0 - ptrInf * 0.78);
 
-  // 靜態時僅在山腰低谷保留極淡清煙，絕不遮擋背景山巒與屋瓦；麥克風聲響時大幅湧現
-  float valleyBand = smoothstep(0.32, 0.52, suv.y) * (1.0 - smoothstep(0.68, 0.90, suv.y));
+  // 靜態時僅在山腰低谷保留極淡清煙，絕不遮擋背景山巒與屋瓦；麥克風聲響時柔順湧現細緻煙絲
+  float valleyBand = smoothstep(0.34, 0.50, suv.y) * (1.0 - smoothstep(0.64, 0.84, suv.y));
   float seamMask = mix(valleyBand, 1.0, clamp(uSeamMist * 1.15, 0.0, 1.0));
 
-  float quietMist = uAmbientMist * 0.28;
-  float soundSmokeBoost = uSoundLevel * 0.56 + uBass * 0.36 + uGust * 0.25;
-  float smokeAlpha = smokeDensity * seamMask * (quietMist + soundSmokeBoost + uSeamMist * 0.78) * villageVis;
+  float portraitRelief = isPortrait ? 0.65 : 1.0;
+  float quietMist = uAmbientMist * 0.22 * portraitRelief;
+  float soundSmokeBoost = (uSoundLevel * 0.38 + uBass * 0.24 + uGust * 0.16) * portraitRelief;
+  float smokeAlpha = smokeDensity * seamMask * (quietMist + soundSmokeBoost + uSeamMist * 0.62) * villageVis;
 
   // 出海／歸岸轉場瞬間掠過一道短暫輕煙雲氣（過場完畢即完全消散，絕不殘留霧罩）
-  float transitWisp = sin(oceanP * 3.14159) * smoothstep(0.36, 0.82, f) * 0.32;
-  float seamVeil = uSeamMist * 0.44 * (0.72 + 0.28 * f) * villageVis;
-  smokeAlpha = clamp(smokeAlpha + seamVeil + transitWisp, 0.0, 0.85);
+  float transitWisp = sin(oceanP * 3.14159) * smoothstep(0.42, 0.86, f) * 0.28;
+  float seamVeil = uSeamMist * 0.36 * (0.68 + 0.32 * f) * villageVis;
+  float maxMistAlpha = mix(isPortrait ? 0.34 : 0.44, 0.68, clamp(uSeamMist, 0.0, 1.0));
+  smokeAlpha = clamp(smokeAlpha + seamVeil + transitWisp, 0.0, maxMistAlpha);
 
-  float inkTint = smoothstep(0.55, 1.15, length(q)) * (0.12 + uBass * 0.12);
-  vec3 smokeCol = mix(min(vec3(1.0), uMistColor + vec3(0.05)), uInkColor, inkTint);
+  float inkTint = smoothstep(0.55, 1.15, length(q)) * (0.14 + uBass * 0.12);
+  vec3 smokeCol = mix(min(vec3(1.0), uMistColor + vec3(0.03)), uInkColor, inkTint);
 
-  float outAlpha = smokeAlpha + alpha * (1.0 - smokeAlpha);
-  vec3 outCol = (smokeCol * smokeAlpha + col * alpha * (1.0 - smokeAlpha)) / max(0.0001, outAlpha);
+  // 標準 Premultiplied Alpha 輸出：徹底杜絕 iOS Safari / Android 行動端 WebGL 合成器將淡霧誤合成為整片純白遮蔽物！
+  float outAlpha = clamp(smokeAlpha + alpha * (1.0 - smokeAlpha), 0.0, 1.0);
+  vec3 outPremul = smokeCol * smokeAlpha + wPremul * (1.0 - smokeAlpha);
+  outPremul = clamp(outPremul, vec3(0.0), vec3(outAlpha));
 
-  gl_FragColor = vec4(outCol, outAlpha);
+  gl_FragColor = vec4(outPremul, outAlpha);
 }
 `;
 
@@ -280,7 +299,7 @@ export class InkFluidShader {
       antialias: false,
       depth: false,
       stencil: false,
-      premultipliedAlpha: false,
+      premultipliedAlpha: true,
       powerPreference: 'high-performance',
     });
     if (!gl) {
@@ -367,11 +386,13 @@ export class InkFluidShader {
   }
 
   resize() {
-    if (!this.gl) return;
+    if (!this.gl || this.gl.isContextLost()) return;
     // 柔霧與水波光影以 0.42–0.78 比例渲染再由瀏覽器硬體雙線性放大，更柔美且極致流暢
     const scale = this.isSoftware ? 0.36 : this.isMobile ? 0.58 : 0.72;
-    const w = Math.max(160, Math.round(window.innerWidth * scale));
-    const h = Math.max(120, Math.round(window.innerHeight * scale));
+    const cssW = this.canvas.clientWidth || window.innerWidth;
+    const cssH = this.canvas.clientHeight || window.innerHeight;
+    const w = Math.max(160, Math.round(cssW * scale));
+    const h = Math.max(120, Math.round(cssH * scale));
     this.canvas.width = w;
     this.canvas.height = h;
     this.gl.viewport(0, 0, w, h);
@@ -402,7 +423,7 @@ export class InkFluidShader {
   }
 
   updateAndRender({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null, seasonCfg = null, oceanProgress = 0 }) {
-    if (!this.ready) return;
+    if (!this.ready || !this.gl || this.gl.isContextLost()) return;
 
     const snd = sound || { level: 0, bass: 0, mid: 0, high: 0, peak: 0, micPeak: 0 };
     this.time += dt;
