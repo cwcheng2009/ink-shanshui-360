@@ -19,6 +19,7 @@ varying vec2 vUv;
 
 uniform vec2 uRes;
 uniform float uTime;
+uniform float uSmokeClock;
 uniform float uYawScroll;
 uniform float uSeamMist;
 uniform float uAmbientMist;
@@ -33,12 +34,25 @@ uniform float uMid;
 uniform float uHigh;
 uniform float uGust;
 
+// 物理動量風場（平滑累積位移，絕不隨音量起伏倒帶閃跳！）
+uniform vec2 uWindPos;     // 累積風吹偏移 (x: 橫向吹拂, y: 向上蒸騰)
+uniform vec2 uWindVel;     // 即時風速向量 (帶方向與慣性)
+uniform float uWindSpeed;  // 歸一化風力強度 (0 = 微風靜裊, 1+ = 強陣風斜吹翻捲)
+uniform float uGustWave;   // 陣風鋒面橫掃位置 (0..1.6)
+uniform float uGustFront;  // 陣風鋒面強度
+
 uniform vec2 uPointer;
 uniform vec2 uPointerVel;
 uniform float uPointerEnergy;
 
 // 最多 6 組點擊／聲波激發的物理液態水波（x, y, age, strength）
 uniform vec4 uRipples[6];
+
+mat2 rot2(float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return mat2(c, -s, s, c);
+}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -85,20 +99,17 @@ float fbm3(vec2 p) {
 // 1. 多向交錯液態水波高度場（絕非平行條紋，呈自然碎波粼粼質感）
 // ==========================================================
 float waterHeight(vec2 wp, float t, float energy) {
-  // 四個不同斜角波向自然交錯成有機水紋網格
   float w1 = sin(dot(wp, vec2(2.15, 4.8)) + t * 1.45);
   float w2 = sin(dot(wp, vec2(-2.75, 4.1)) - t * 1.25 + 1.4);
   float w3 = cos(dot(wp, vec2(4.4, 2.35)) + t * 1.95 + 2.8);
   float w4 = sin(dot(wp, vec2(-1.4, 6.2)) + t * 1.65);
 
-  // 加入柔和域扭曲的有機微瀾，徹底打破任何規律幾何重複感
   vec2 warp = vec2(
     fbm3(wp * 0.55 + vec2(t * 0.22, -t * 0.16)),
     fbm3(wp * 0.55 + vec2(-t * 0.18, t * 0.24) + 4.7)
   );
   float turb = fbm3(wp * 1.05 + warp * (1.2 + uMid * 0.9) + vec2(t * 0.28, -t * 0.35));
 
-  // 三個隨聲音律動的湖面聲波干涉源（如水盆共振般有機交織的水波紋）
   float dA = length(wp - vec2(-1.35 + sin(t * 0.21) * 0.4, 2.35));
   float dB = length(wp - vec2(1.45 + cos(t * 0.19) * 0.4, 2.75));
   float dC = length(wp - vec2(0.05, 1.55 + sin(t * 0.25) * 0.25));
@@ -194,10 +205,40 @@ void main() {
   }
 
   // ==========================================================
-  // B. 輕盈清透的真煙流體（呈現嫋嫋捲煙絲縷，絕不形成整片白霧遮蔽山水！）
+  // B. 「如煙遇風」物理流場真煙（動量平流＋高度風切＋順風拉絲＋卡門渦旋翻捲＋陣風鋒面吹散！）
   // ==========================================================
-  vec2 sp = vec2(suv.x * smokeAspect * 1.65 - uYawScroll * 0.72, suv.y * 1.85);
+  float windSpd = clamp(uWindSpeed, 0.0, 2.2);
+  float windDir = uWindVel.x >= 0.0 ? 1.0 : -1.0;
 
+  // 1. 高度風切（山腰以上風速明顯快於近水面，讓煙縷如實遇風斜仰拉出流線！）
+  float altFactor = clamp(1.0 - suv.y, 0.0, 1.0);
+  float shear = 0.42 + altFactor * 1.25;
+
+  // 2. 陣風鋒面橫掃山谷（發聲瞬間一道有方向性的風浪掠過畫面，把煙縷推斜、打旋、拉絲）
+  float sweepCoord = windDir > 0.0 ? suv.x : (1.0 - suv.x);
+  float frontDelta = (sweepCoord - uGustWave) * 3.4;
+  float gustBand = exp(-(frontDelta * frontDelta)) * uGustFront;
+
+  // 3. 順風各向異性拉伸（靜時呈柔和慢升雲縷；遇風即沿風向斜拉成細長飄逸煙絲！）
+  vec2 centered = vec2((suv.x - 0.5) * smokeAspect * 1.65, (suv.y - 0.5) * 1.95);
+  float windTilt = clamp(uWindVel.x * 0.92, -0.44, 0.44);
+  // 高度風切斜推：上緣順風前傾，下緣拖曳微彎
+  centered.x -= (altFactor - 0.45) * windTilt * (1.15 + gustBand * 0.65);
+
+  // 沿風速軸拉長、垂直軸微壓縮，呈現真煙被風吹成一縷縷絲帶的物理質感
+  float streakAlong = 1.0 / (1.0 + windSpd * 0.44 + gustBand * 0.28);
+  float squeezePerp = 1.0 + windSpd * 0.30 + gustBand * 0.20;
+  vec2 sp = rot2(-windTilt * 0.55) * centered;
+  sp = vec2(sp.x * streakAlong, sp.y * squeezePerp);
+  sp = rot2(windTilt * 0.55) * sp;
+
+  // 疊加單調遞增的動量風位移（絕不隨音量縮小倒帶！）
+  sp += vec2(-uWindPos.x * shear - uYawScroll * 0.72, uWindPos.y * (0.68 + altFactor * 0.55));
+  // 陣風鋒面經過處柔和推彎煙縷（幅度適中，不致瞬跳模糊）
+  sp.x -= windDir * gustBand * 0.26 * shear;
+  sp.y += gustBand * 0.14;
+
+  // 指標揮手撥煙互動
   vec2 toPtr = suv - uPointer;
   toPtr.x *= aspect;
   float ptrDist2 = dot(toPtr, toPtr);
@@ -205,48 +246,66 @@ void main() {
   sp -= uPointerVel * ptrInf * 0.65;
   sp += vec2(-toPtr.y, toPtr.x) * ptrInf * 0.55;
 
-  float tSmoke = uTime * (0.12 + uSoundLevel * 0.36 + uGust * 0.18);
+  // 4. 雙層旋度域扭曲（Kelvin-Helmholtz 遇風翻捲渦流：高頻與風速驅動煙絲打旋折疊！）
+  float sc = uSmokeClock;
   vec2 q = vec2(
-    fbm4(sp + vec2(tSmoke * 0.45, tSmoke * 0.32)),
-    fbm4(sp + vec2(5.2 - tSmoke * 0.28, 1.3 + tSmoke * 0.56))
+    fbm3(sp + vec2(-windDir * sc * 0.52, sc * 0.34)),
+    fbm3(sp + vec2(5.2 - windDir * sc * 0.36, 1.3 + sc * 0.58))
   );
+  // 將 q 轉入無散度旋度方向，遇風時旋轉角加大，煙縷會像線香遇風般翻滾捲曲！
+  float curlAng = windDir * (0.55 + windSpd * 0.95 + uHigh * 0.85 + gustBand * 0.75);
+  vec2 qCurl = rot2(curlAng) * (q - 0.5) + 0.5;
 
-  float curlGain = 1.48 + uMid * 1.7 + uHigh * 1.2 + uGust * 1.1;
+  float curlGain = 1.45 + windSpd * 1.15 + uMid * 1.35 + uHigh * 1.05 + gustBand * 0.85;
   vec2 r = vec2(
-    fbm4(sp + curlGain * q + vec2(1.7 + tSmoke * 0.36, 9.2 + tSmoke * 0.68)),
-    fbm4(sp + curlGain * q + vec2(8.3 - tSmoke * 0.31, 2.8 + tSmoke * 0.78))
+    fbm3(sp * 1.18 + curlGain * qCurl + vec2(1.7 - windDir * sc * 0.48, 9.2 + sc * 0.66)),
+    fbm3(sp * 1.18 + curlGain * qCurl + vec2(8.3 - windDir * sc * 0.42, 2.8 + sc * 0.74))
   );
 
-  float riseSpeed = tSmoke * (0.52 + uBass * 1.45);
-  float f = fbm4(sp + (1.40 + uBass * 1.35) * r + vec2(0.0, riseSpeed));
+  // 第二層細絲渦流（遇風時切出清晰的絲縷明暗與打旋煙尾）
+  vec2 eddy = vec2(-(r.y - 0.5), r.x - 0.5) * (0.65 + windSpd * 1.15 + gustBand * 0.75);
+  float f = fbm4(sp * (1.0 + windSpd * 0.14) + (1.28 + uBass * 0.95) * r + eddy + vec2(-windDir * sc * 0.32, sc * 0.48));
+  float fFine = fbm3(sp * vec2(1.85, 2.95) + eddy * 1.65 + vec2(-windDir * sc * 0.75, sc * 0.62));
 
-  // 以流線脊絲 (ridge filaments) 與高閾值雲核交織出通透留白的捲煙，杜絕大面積均勻白塊！
-  float smokeCore = smoothstep(0.56, 0.88, f);
-  float ridge = 1.0 - abs(f * 2.0 - 1.12);
-  float wispStrands = clamp(ridge, 0.0, 1.0);
-  wispStrands = wispStrands * wispStrands * wispStrands * smoothstep(0.42, 0.74, f);
-  float curlHighlight = smoothstep(0.76, 1.08, length(r)) * smoothstep(0.48, 0.80, f);
-  float smokeDensity = clamp(smokeCore * 0.65 + wispStrands * (0.52 + uHigh * 0.25) + curlHighlight * 0.35, 0.0, 1.0);
+  // 5. 遇風形態切換：靜時為柔淡山嵐雲縷；風起時轉為張力鮮明的流線絲縷＋打旋細煙，風鋒中心微吹散顯出穿透層次！
+  float smokeCore = smoothstep(0.56 + windSpd * 0.05, 0.88, f);
+  float ridgeA = clamp(1.0 - abs(f * 2.0 - 1.08), 0.0, 1.0);
+  float ridgeB = clamp(1.0 - abs(fFine * 2.0 - 1.06), 0.0, 1.0);
+  float wispStrands = (ridgeA * ridgeA * ridgeA * 0.72 + ridgeB * ridgeB * ridgeB * 0.52) * smoothstep(0.38, 0.72, f);
+  float vortexWisps = smoothstep(0.68, 1.04, length(r)) * smoothstep(0.44, 0.80, fFine);
+
+  // 強風吹過時略微稀釋厚核、大幅強化飄散絲縷與渦旋尾煙，真正呈現「風吹煙散、隨風起舞」
+  float windThin = 1.0 - clamp(gustBand * 0.28 + windSpd * 0.10, 0.0, 0.36);
+  float smokeDensity = clamp(
+    smokeCore * (0.58 * windThin) +
+    wispStrands * (0.56 + windSpd * 0.52 + gustBand * 0.42) +
+    vortexWisps * (0.28 + uHigh * 0.35 + windSpd * 0.25),
+    0.0,
+    1.0
+  );
 
   smokeDensity *= (1.0 - ptrInf * 0.78);
 
-  // 靜態時僅在山腰低谷保留極淡清煙，絕不遮擋背景山巒與屋瓦；麥克風聲響時柔順湧現細緻煙絲
-  float valleyBand = smoothstep(0.34, 0.50, suv.y) * (1.0 - smoothstep(0.64, 0.84, suv.y));
+  // 靜態時在山腰低谷保留極淡清煙；遇風發聲時煙絲順風向上飄漫至遠山腰際（但不遮蔽屋瓦與水面）
+  float bandTop = mix(0.34, 0.16, clamp(windSpd * 0.65, 0.0, 1.0));
+  float bandBot = mix(0.82, 0.86, clamp(windSpd * 0.4, 0.0, 1.0));
+  float valleyBand = smoothstep(bandTop, bandTop + 0.18, suv.y) * (1.0 - smoothstep(0.62, bandBot, suv.y));
   float seamMask = mix(valleyBand, 1.0, clamp(uSeamMist * 1.15, 0.0, 1.0));
 
-  float portraitRelief = isPortrait ? 0.65 : 1.0;
+  float portraitRelief = isPortrait ? 0.68 : 1.0;
   float quietMist = uAmbientMist * 0.22 * portraitRelief;
-  float soundSmokeBoost = (uSoundLevel * 0.38 + uBass * 0.24 + uGust * 0.16) * portraitRelief;
-  float smokeAlpha = smokeDensity * seamMask * (quietMist + soundSmokeBoost + uSeamMist * 0.62) * villageVis;
+  float windSmokeVis = (windSpd * 0.32 + uSoundLevel * 0.24 + gustBand * 0.22) * portraitRelief;
+  float smokeAlpha = smokeDensity * seamMask * (quietMist + windSmokeVis + uSeamMist * 0.62) * villageVis;
 
   // 出海／歸岸轉場瞬間掠過一道短暫輕煙雲氣（過場完畢即完全消散，絕不殘留霧罩）
   float transitWisp = sin(oceanP * 3.14159) * smoothstep(0.42, 0.86, f) * 0.28;
   float seamVeil = uSeamMist * 0.36 * (0.68 + 0.32 * f) * villageVis;
-  float maxMistAlpha = mix(isPortrait ? 0.34 : 0.44, 0.68, clamp(uSeamMist, 0.0, 1.0));
+  float maxMistAlpha = mix(isPortrait ? 0.36 : 0.46, 0.68, clamp(uSeamMist, 0.0, 1.0));
   smokeAlpha = clamp(smokeAlpha + seamVeil + transitWisp, 0.0, maxMistAlpha);
 
-  float inkTint = smoothstep(0.55, 1.15, length(q)) * (0.14 + uBass * 0.12);
-  vec3 smokeCol = mix(min(vec3(1.0), uMistColor + vec3(0.03)), uInkColor, inkTint);
+  // 捲煙背風陰面帶一絲淡青墨氣韻，迎風絲縷呈宣紙微亮白，立體感如實煙！
+  float inkTint = smoothstep(0.48, 1.08, length(q)) * (0.16 + windSpd * 0.10 + uBass * 0.08);
+  vec3 smokeCol = mix(min(vec3(1.0), uMistColor + vec3(0.04)), uInkColor, inkTint);
 
   // 標準 Premultiplied Alpha 輸出：徹底杜絕 iOS Safari / Android 行動端 WebGL 合成器將淡霧誤合成為整片純白遮蔽物！
   float outAlpha = clamp(smokeAlpha + alpha * (1.0 - smokeAlpha), 0.0, 1.0);
@@ -269,10 +328,22 @@ export class InkFluidShader {
     this.ready = false;
 
     this.time = 0;
+    this.smokeClock = 0;
     this.yawScroll = 0;
     this.prevYaw = -250;
     this.smoothedSeamMist = 0;
     this.acousticGust = 0;
+
+    // 物理動量風場狀態（供真煙流體、遠山邊緣高斯微粒與雨雪同步共用同一陣山風！）
+    this.windDir = 1;
+    this.windVelX = 0.05;
+    this.windVelY = 0.04;
+    this.windPosX = 0;
+    this.windPosY = 0;
+    this.windSpeed = 0;
+    this.gustWave = 2.0;
+    this.gustFront = 0;
+    this.gustCooldown = 0;
 
     this.mistColor = [236 / 255, 238 / 255, 237 / 255];
     this.inkColor = [38 / 255, 43 / 255, 46 / 255];
@@ -291,6 +362,19 @@ export class InkFluidShader {
     this.isSoftware = false;
 
     this._initGL();
+  }
+
+  getWindState() {
+    return {
+      vx: this.windVelX,
+      vy: this.windVelY,
+      speed: this.windSpeed,
+      dir: this.windDir,
+      gust: this.acousticGust,
+      front: this.gustFront,
+      posX: this.windPosX,
+      posY: this.windPosY,
+    };
   }
 
   _initGL() {
@@ -359,6 +443,7 @@ export class InkFluidShader {
     const names = [
       'uRes',
       'uTime',
+      'uSmokeClock',
       'uYawScroll',
       'uSeamMist',
       'uAmbientMist',
@@ -370,6 +455,11 @@ export class InkFluidShader {
       'uMid',
       'uHigh',
       'uGust',
+      'uWindPos',
+      'uWindVel',
+      'uWindSpeed',
+      'uGustWave',
+      'uGustFront',
       'uPointer',
       'uPointerVel',
       'uPointerEnergy',
@@ -423,8 +513,6 @@ export class InkFluidShader {
   }
 
   updateAndRender({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null, seasonCfg = null, oceanProgress = 0 }) {
-    if (!this.ready || !this.gl || this.gl.isContextLost()) return;
-
     const snd = sound || { level: 0, bass: 0, mid: 0, high: 0, peak: 0, micPeak: 0 };
     this.time += dt;
 
@@ -446,20 +534,67 @@ export class InkFluidShader {
     const targetMist = pendingSegment ? Math.max(seamMist, 0.92) : seamMist;
     this.smoothedSeamMist += (targetMist - this.smoothedSeamMist) * (1 - Math.exp(-dt * 5.5));
 
-    if (snd.peak > 0.14) {
-      this.acousticGust = Math.min(1.6, this.acousticGust + snd.peak * 0.9);
+    const peakVal = Math.max(snd.peak || 0, (snd.micPeak || 0) * 1.2);
+    if (peakVal > 0.12) {
+      // 敲擊／拍掌等短促突波以柔和阻尼轉化為一陣舒緩推動的風勢，絕不瞬跳暴衝！
+      this.acousticGust = Math.min(1.0, this.acousticGust + peakVal * 0.42);
     }
-    this.acousticGust *= Math.exp(-dt * 2.0);
+    this.acousticGust *= Math.exp(-dt * 1.15);
+
+    // === 「如煙遇風」舒緩物理動量風場（確保手機窄屏敲擊或吹氣時煙縷仍清晰可辨、慢韻飄捲不暴走！）===
+    this.gustCooldown = Math.max(0, this.gustCooldown - dt);
+    const windEnergy = clamp(
+      (snd.level || 0) * 0.72 + (snd.bass || 0) * 0.36 + (snd.mid || 0) * 0.28 + this.acousticGust * 0.45,
+      0,
+      1.15
+    );
+
+    // 陣風突波來臨時觸發一道舒緩橫掃山谷的風浪鋒面（約 2.2 秒從容掠過畫面，清晰看見煙絲被推彎打旋）
+    if ((peakVal > 0.14 || (snd.level || 0) > 0.22) && this.gustCooldown <= 0) {
+      if (Math.sin(this.time * 0.19) < -0.35 && this.windSpeed < 0.18) {
+        this.windDir = -this.windDir;
+      }
+      this.gustWave = -0.18;
+      this.gustFront = clamp(0.40 + windEnergy * 0.45, 0.38, 0.92);
+      this.gustCooldown = 1.35;
+    }
+
+    // 手機直屏畫面較窄，橫向速度再降 ~28%，讓每縷捲煙在螢幕上皆保持每秒約 12%–22% 畫寬的優雅飄速！
+    const mobilePace = window.innerWidth < window.innerHeight ? 0.72 : 1.0;
+    const targetVx = this.windDir * (0.032 + windEnergy * 0.28 + this.gustFront * 0.14) * mobilePace;
+    const targetVy = (0.028 + (snd.bass || 0) * 0.14 + windEnergy * 0.09) * mobilePace;
+    // 空氣黏滯慣性：敲擊瞬間平滑加速（2.8）、聲止緩緩滑行消散（0.95），如線香遇微風般優雅
+    const vxRate = Math.abs(targetVx) > Math.abs(this.windVelX) ? 2.8 : 0.95;
+    const vyRate = targetVy > this.windVelY ? 2.6 : 1.05;
+    this.windVelX += (targetVx - this.windVelX) * (1 - Math.exp(-dt * vxRate));
+    this.windVelY += (targetVy - this.windVelY) * (1 - Math.exp(-dt * vyRate));
+
+    this.windPosX += this.windVelX * dt;
+    this.windPosY += this.windVelY * dt;
+    if (Math.abs(this.windPosX) > 240) this.windPosX = this.windPosX % 120;
+    if (Math.abs(this.windPosY) > 240) this.windPosY = this.windPosY % 120;
+
+    // 將實際風速映射為 0..1.15 的視覺捲動強度（讓捲曲、斜拉清晰可見，但位移保持從容不刺眼！）
+    const rawSpeed = clamp(Math.max(0, Math.hypot(this.windVelX, this.windVelY) - 0.035) * 2.4, 0, 1.15);
+    this.windSpeed += (rawSpeed - this.windSpeed) * (1 - Math.exp(-dt * 3.0));
+    // 捲動時鐘慢韻推進（0.09..0.34/s），讓肉眼能清楚追蹤每一縷煙捲與渦旋！
+    this.smokeClock += (0.09 + this.windSpeed * 0.18 + (snd.high || 0) * 0.07) * dt;
+
+    if (this.gustFront > 0.005) {
+      this.gustWave += (0.42 + this.windSpeed * 0.28) * dt;
+      this.gustFront *= Math.exp(-dt * 0.85);
+      if (this.gustWave > 1.55) this.gustFront = 0;
+    }
 
     // 麥克風聲音突波自動於湖面／海面激起物理液態擴散波環（無聲時不觸發）
     this.soundRippleCooldown = Math.max(0, this.soundRippleCooldown - dt);
-    const trig = Math.max(snd.peak, (snd.micPeak || 0) * 1.35);
-    if ((trig > 0.09 || snd.level > 0.16) && this.soundRippleCooldown <= 0) {
+    const trig = Math.max(snd.peak || 0, (snd.micPeak || 0) * 1.35);
+    if ((trig > 0.09 || (snd.level || 0) > 0.16) && this.soundRippleCooldown <= 0) {
       const rx = window.innerWidth * (0.16 + Math.random() * 0.68);
       const minY = lerp(0.60, 0.50, oceanProgress);
       const ry = window.innerHeight * (minY + Math.random() * (0.91 - minY));
-      this.addLiquidRipple(rx, ry, 0.72 + snd.bass * 0.95 + trig * 0.55);
-      this.soundRippleCooldown = snd.level > 0.45 ? 0.22 : 0.36;
+      this.addLiquidRipple(rx, ry, 0.72 + (snd.bass || 0) * 0.95 + trig * 0.55);
+      this.soundRippleCooldown = (snd.level || 0) > 0.45 ? 0.22 : 0.36;
     }
 
     // 衰減撥煙速度與能量
@@ -483,6 +618,8 @@ export class InkFluidShader {
       ripFlat[i * 4 + 3] = rp.strength;
     }
 
+    if (!this.ready || !this.gl || this.gl.isContextLost()) return;
+
     const gl = this.gl;
     const u = this.uniforms;
     gl.useProgram(this.program);
@@ -490,6 +627,7 @@ export class InkFluidShader {
 
     gl.uniform2f(u.uRes, this.canvas.width, this.canvas.height);
     gl.uniform1f(u.uTime, this.time);
+    gl.uniform1f(u.uSmokeClock, this.smokeClock);
     gl.uniform1f(u.uYawScroll, this.yawScroll);
     gl.uniform1f(u.uSeamMist, this.smoothedSeamMist);
     gl.uniform1f(u.uAmbientMist, seasonCfg ? seasonCfg.ambientMist * 1.45 : 0.34);
@@ -503,6 +641,12 @@ export class InkFluidShader {
     gl.uniform1f(u.uMid, snd.mid || 0);
     gl.uniform1f(u.uHigh, snd.high || 0);
     gl.uniform1f(u.uGust, this.acousticGust);
+
+    gl.uniform2f(u.uWindPos, this.windPosX, this.windPosY);
+    gl.uniform2f(u.uWindVel, this.windVelX, this.windVelY);
+    gl.uniform1f(u.uWindSpeed, this.windSpeed);
+    gl.uniform1f(u.uGustWave, this.gustWave);
+    gl.uniform1f(u.uGustFront, this.gustFront);
 
     gl.uniform2fv(u.uPointer, this.pointer);
     gl.uniform2fv(u.uPointerVel, this.pointerVel);

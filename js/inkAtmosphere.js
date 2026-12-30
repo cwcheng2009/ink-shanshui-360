@@ -191,6 +191,24 @@ export class InkAtmosphere {
       tone: i % 7 === 0 ? 'blossom' : i % 3 === 0 ? 'light' : 'ink',
     }));
 
+    // 「聆風」遠山山脊邊緣飄散水墨微粒（120 顆輕量墨點，沿遠山稜線隨風斜吹飄散，與 GPU 遠山點雲邊緣擾動相輔相成，手機與一般電腦皆 60fps！）
+    this.mountainEdgeMotes = Array.from({ length: 120 }, (_, i) => {
+      const rx = (i + Math.random()) / 120;
+      const ridgeY = 0.24 + Math.sin(rx * Math.PI * 3.1 + 0.6) * 0.085 + Math.cos(rx * Math.PI * 5.7) * 0.045;
+      return {
+        homeX: rx,
+        homeY: clamp(ridgeY + (Math.random() - 0.5) * 0.09, 0.11, 0.43),
+        x: rx,
+        y: clamp(ridgeY, 0.11, 0.43),
+        age: Math.random(),
+        life: 0.75 + Math.random() * 1.15,
+        size: 1.0 + Math.random() * 2.1,
+        phase: Math.random() * Math.PI * 2,
+        tone: i % 4 === 0 ? 'mist' : i % 3 === 0 ? 'mid' : 'ink',
+      };
+    });
+    this.mtnEdgeVis = 0;
+
     // 鯤鵬五階段狀態機：'kun' (巨鯤游淵) -> 'breach' (破水躍空) -> 'morph' (墨粒幻化) -> 'soar_out' (飛出山水入海) -> 'sea_voyage' (北冥滄海遠眺山水) -> 'return_shore' (歸航入畫)
     this.oceanProgress = 0;
     this.targetOcean = 0;
@@ -603,6 +621,7 @@ export class InkAtmosphere {
     seamMist = 0,
     pendingSegment = false,
     sound = null,
+    wind = null,
     segmentCameras = [],
     useFluidShader = false,
     use3DKunPeng = false,
@@ -622,7 +641,10 @@ export class InkAtmosphere {
       micPeak: 0,
       intensity: 0,
       spectrum: null,
+      micActive: false,
+      source: 'off',
     };
+    const wnd = wind || { vx: 0.03, vy: 0.03, speed: 0, dir: 1, gust: 0 };
 
     ctx.clearRect(0, 0, w, h);
 
@@ -728,14 +750,82 @@ export class InkAtmosphere {
       }
     }
 
-    // 8. 聲動浮粒墨塵（僅於使用者開啟「浮粒」開關時隨頻譜浮升盤旋）
+    // 7b. 「聆風」遠山山脊邊緣水墨顆粒子吹散（極輕量、與 GPU 遠山點雲邊緣同頻隨山風斜飄）
+    if (this.oceanProgress < 0.55) {
+      this._drawMountainEdgeParticles(ctx, w, h, dt, yawDelta, snd, wnd);
+    }
+
+    // 8. 聲動浮粒墨塵（僅於使用者開啟「聲擾」開關時隨頻譜浮升盤旋）
     this._drawSoundMotes(ctx, w, h, dt, yawDelta, snd);
 
-    // 9. 四時微粒子（煙雨／春花／秋楓／冬雪）
-    this._drawSeasonParticles(ctx, w, h, dt, yawDelta, snd.level);
+    // 9. 四時微粒子（煙雨／春花／秋楓／冬雪，同步隨山風微斜）
+    this._drawSeasonParticles(ctx, w, h, dt, yawDelta, Math.max(snd.level, (wnd.speed || 0) * 0.65));
 
     // 10. 極淡宣紙四周暈邊（增添畫卷沉浸感）
     this._drawScrollVignette(ctx, w, h);
+  }
+
+  /**
+   * 「聆風」遠山邊緣顆粒子擾動：沿著遠山峰稜隨動量山風吹出細緻松煙墨粒與淡嵐微塵，
+   * 確保無論硬體顯卡、手機或一般筆電都能流暢呈現「風過遠山、墨緣化粒」的寫意層次。
+   */
+  _drawMountainEdgeParticles(ctx, w, h, dt, yawDelta, snd, wnd) {
+    const micListening = Boolean(snd.micActive || snd.source === 'mic-test');
+    const windEnergy = clamp((snd.level || 0) * 0.85 + (wnd.speed || 0) * 0.82 + (snd.high || 0) * 0.35, 0, 1.35);
+    const targetVis = micListening ? clamp(windEnergy * 1.15, 0, 1) * (1 - this.oceanProgress * 1.8) : 0;
+    this.mtnEdgeVis += (targetVis - this.mtnEdgeVis) * (1 - Math.exp(-dt * (targetVis > this.mtnEdgeVis ? 4.2 : 1.6)));
+    if (this.mtnEdgeVis < 0.015) return;
+
+    const [ir, ig, ib] = this.inkColor.map(Math.round);
+    const [mr, mg, mb] = this.mistColor.map(Math.round);
+    const isPortrait = w < h;
+    const vxNorm = (wnd.vx || 0.04) * (isPortrait ? 0.32 : 0.42);
+    const vyNorm = -(0.025 + Math.abs(wnd.vy || 0.03) * 0.28);
+
+    ctx.save();
+    for (const m of this.mountainEdgeMotes) {
+      m.homeX -= yawDelta * 0.0018;
+      if (m.homeX < 0) m.homeX += 1;
+      if (m.homeX > 1) m.homeX -= 1;
+
+      m.age += dt * (0.38 + windEnergy * 0.48);
+      if (m.age >= m.life) {
+        m.age = 0;
+        const ridgeY =
+          0.23 + Math.sin((m.homeX + this.time * 0.005) * Math.PI * 3.1 + 0.6) * 0.085 + Math.cos(m.homeX * Math.PI * 5.7) * 0.045;
+        m.homeY = clamp(ridgeY + (Math.random() - 0.5) * 0.085, 0.11, 0.42);
+        m.x = m.homeX;
+        m.y = m.homeY;
+      } else {
+        const lifeP = m.age / m.life;
+        const curlY = Math.sin(this.time * 1.8 + m.phase + lifeP * 4.2) * 0.018 * (0.5 + windEnergy);
+        m.x += vxNorm * (0.55 + lifeP * 0.85) * dt - yawDelta * 0.0018;
+        m.y += (vyNorm * (0.6 + lifeP * 0.7) + curlY) * dt;
+      }
+
+      const lifeP = clamp(m.age / m.life, 0, 1);
+      const env = Math.sin(lifeP * Math.PI) * (1 - lifeP * 0.25);
+      const alpha = env * this.mtnEdgeVis * (m.tone === 'ink' ? 0.46 : m.tone === 'mid' ? 0.34 : 0.30);
+      if (alpha < 0.015) continue;
+
+      const px = ((m.x % 1) + 1) % 1 * w;
+      const py = m.y * h;
+      if (py < h * 0.04 || py > h * 0.48) continue;
+
+      const r = m.size * (0.72 + (1 - lifeP) * 0.48);
+      const rgb =
+        m.tone === 'ink'
+          ? `${ir},${ig},${ib}`
+          : m.tone === 'mid'
+            ? `${Math.round(lerp(ir, mr, 0.42))},${Math.round(lerp(ig, mg, 0.42))},${Math.round(lerp(ib, mb, 0.42))}`
+            : `${Math.round(lerp(ir, mr, 0.72))},${Math.round(lerp(ig, mg, 0.72))},${Math.round(lerp(ib, mb, 0.72))}`;
+
+      ctx.fillStyle = `rgba(${rgb},${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(px, py, r * (1.0 + windEnergy * 0.45), r * 0.78, Math.atan2(vyNorm, vxNorm || 0.01), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   setSoundMotesEnabled(enabled) {

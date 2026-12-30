@@ -659,12 +659,12 @@ btnMic.addEventListener('click', async () => {
   } else if (result.active) {
     showToast(
       particleFloat
-        ? '聆風已啟・麥克風聲音將擾動水波、煙霧與整幅山水粒子'
-        : '聆風已啟・對麥克風發聲或吹氣可擾動水波與煙霧（背景音樂不影響）',
-      4000
+        ? '聆風與全幅聲擾已啟・聲音將化為山風捲動煙霧、水波與整幅山水粒子'
+        : '聆風已啟・發聲或吹氣將如山風捲動煙霧、水波並吹散遠山邊緣墨粒（背景音樂不影響）',
+      4200
     );
   } else {
-    showToast('已關閉麥克風聆風・水波與煙霧回歸平靜');
+    showToast('已關閉麥克風聆風・煙霧、水波與遠山回歸平靜');
   }
 });
 
@@ -849,6 +849,7 @@ function tick(now) {
   }
 
   // 7. 繪製雙層 3D 高斯潑濺（完全進入重構 3D 海洋世界後暫停背景繪製以釋放 GPU/CPU 幀率）
+  const windState = fluid.getWindState();
   const picked =
     oceanP < 0.85
       ? engine.render(yaw, renderPitch, renderPush, {
@@ -857,6 +858,7 @@ function tick(now) {
           zoomMul,
           dt,
           sound: audioState,
+          wind: windState,
         })
       : { yaw, mist: 0, pendingSegment: false };
 
@@ -896,6 +898,7 @@ function tick(now) {
       seamMist: picked.mist,
       pendingSegment: picked.pendingSegment,
       sound: audioState,
+      wind: fluid.getWindState(),
       segmentCameras: oceanP < 0.72 ? engine.getVisibleSegmentCameras() : [],
       useFluidShader: fluid.ready,
       use3DKunPeng,

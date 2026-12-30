@@ -64,9 +64,10 @@ export class SplatEngine {
     this.isSoftwareWebGL = false;
     this.qualityScale = this.isMobile ? 1.15 : 1.5;
 
-    // GPU 高斯潑濺顆粒聲動浮動 ＋ 俯瞰針刺收斂 ＋ 近距觀看點雲微縮提銳（平視靜止時完全不掛載 modifier，一般電腦亦流暢運行）
+    // GPU 高斯潑濺顆粒聲動浮動 ＋ 聆風遠山邊緣微粒擾動 ＋ 俯瞰針刺收斂 ＋ 近距觀看點雲微縮提銳
     this.particleFloatEnabled = false;
-    this.particleFloatAmt = 0; // 0..1 平滑開關過渡
+    this.particleFloatAmt = 0; // 0..1 「聲擾」整幅山水粒子化過渡
+    this.mtnEdgeAmt = 0;       // 0..1 「聆風」遠山邊緣高斯潑濺微粒化過渡
     this.overlookAmt = 0;      // 0..1 依抬升／俯視／拉遠離軸幅度平滑驅動針狀點雲收斂
     this._appliedOverlookAmt = 0;
     this._lastOverlookGenTimestamp = 0;
@@ -129,10 +130,14 @@ export class SplatEngine {
   _createLayerFloatUniforms() {
     return {
       amt: dyno.dynoFloat(0),
+      mtnEdge: dyno.dynoFloat(0),
       lvl: dyno.dynoFloat(0),
       bass: dyno.dynoFloat(0),
       high: dyno.dynoFloat(0),
       t: dyno.dynoFloat(0),
+      windX: dyno.dynoFloat(0),
+      windY: dyno.dynoFloat(0),
+      windSpd: dyno.dynoFloat(0),
       overlook: dyno.dynoFloat(0),
       closeup: dyno.dynoFloat(0),
       camX: dyno.dynoFloat(0),
@@ -150,10 +155,14 @@ export class SplatEngine {
           inTypes: {
             gsplat: dyno.Gsplat,
             amt: 'float',
+            mtnEdge: 'float',
             lvl: 'float',
             bass: 'float',
             high: 'float',
             t: 'float',
+            windX: 'float',
+            windY: 'float',
+            windSpd: 'float',
             overlook: 'float',
             closeup: 'float',
             camX: 'float',
@@ -165,10 +174,14 @@ export class SplatEngine {
           inputs: {
             gsplat,
             amt: u.amt,
+            mtnEdge: u.mtnEdge,
             lvl: u.lvl,
             bass: u.bass,
             high: u.high,
             t: u.t,
+            windX: u.windX,
+            windY: u.windY,
+            windSpd: u.windSpd,
             overlook: u.overlook,
             closeup: u.closeup,
             camX: u.camX,
@@ -177,6 +190,7 @@ export class SplatEngine {
           },
           statements: ({ inputs, outputs }) => [
             `${outputs.gsplat} = ${inputs.gsplat};`,
+            `vec3 camLocal = vec3(${inputs.camX}, -${inputs.camY}, -${inputs.camZ});`,
             // A) 俯瞰／離軸屋頂結構保護：將沿原始平視光線極度拉長的針狀高斯基元收斂為整齊瓦片，並淡化巨大深度拉絲浮渣
             `float ov = clamp(${inputs.overlook}, 0.0, 1.0);`,
             `if (isGsplatActive(${outputs.gsplat}.flags) && ov > 0.01) {`,
@@ -201,11 +215,10 @@ export class SplatEngine {
             // B) 近距離觀看點雲微縮提銳 ＋ 極近貼臉模糊雜點柔焦淡出（不增加額外貼圖或通道，一般電腦亦流暢）
             `float cu = clamp(${inputs.closeup}, 0.0, 1.0);`,
             `if (isGsplatActive(${outputs.gsplat}.flags) && cu > 0.01) {`,
-            `  vec3 camLocal = vec3(${inputs.camX}, -${inputs.camY}, -${inputs.camZ});`,
-            `  float dCam = length(${outputs.gsplat}.center - camLocal);`,
-            `  float nearLensFade = smoothstep(0.42, 1.32, dCam);`,
+            `  float dCamCu = length(${outputs.gsplat}.center - camLocal);`,
+            `  float nearLensFade = smoothstep(0.42, 1.32, dCamCu);`,
             `  ${outputs.gsplat}.rgba.a *= mix(1.0, nearLensFade, cu);`,
-            `  float closeBand = (1.0 - smoothstep(1.8, 6.2, dCam)) * smoothstep(0.55, 1.35, dCam);`,
+            `  float closeBand = (1.0 - smoothstep(1.8, 6.2, dCamCu)) * smoothstep(0.55, 1.35, dCamCu);`,
             `  if (closeBand > 0.01) {`,
             `    vec3 sc = ${outputs.gsplat}.scales;`,
             `    float smax = max(sc.x, max(sc.y, sc.z));`,
@@ -215,21 +228,56 @@ export class SplatEngine {
             `    ${outputs.gsplat}.rgba.a = min(1.0, ${outputs.gsplat}.rgba.a * mix(1.0, 1.15, closeBand * cu));`,
             `  }`,
             `}`,
-            // C) 僅於有麥克風聲音能量時產生整幅山水顆粒擾動；安靜時 effAmt = 0，建築與山巒維持清晰完整
+            // C1) 「聆風」遠山高斯潑濺邊緣顆粒子擾動：僅作用於遠山峰稜與霧邊（近景村舍、屋瓦與水面維持完全清晰穩定！）
             `float soundDrive = clamp(${inputs.lvl} * 1.45 + ${inputs.bass} * 0.95 + ${inputs.high} * 0.65, 0.0, 1.85);`,
+            `float windDrive = clamp(soundDrive * 0.72 + ${inputs.windSpd} * 0.65, 0.0, 1.85);`,
+            `float edgeAmt = ${inputs.mtnEdge} * windDrive;`,
+            `if (isGsplatActive(${outputs.gsplat}.flags) && edgeAmt > 0.008) {`,
+            `  vec3 p = ${outputs.gsplat}.center;`,
+            `  float dCamM = length(p - camLocal);`,
+            `  float rXZ = length(p.xz);`,
+            `  float farMask = smoothstep(11.0, 19.0, dCamM);`,
+            `  float elev = -p.y / max(1.0, rXZ);`,
+            `  float ridgeMask = smoothstep(0.08, 0.23, elev);`,
+            `  if (farMask * ridgeMask > 0.01) {`,
+            `    float luma = dot(${outputs.gsplat}.rgba.rgb, vec3(0.299, 0.587, 0.114));`,
+            `    float softAlphaEdge = 1.0 - smoothstep(0.26, 0.86, ${outputs.gsplat}.rgba.a);`,
+            `    float crestRim = smoothstep(0.18, 0.36, elev);`,
+            `    float inkEdge = smoothstep(0.26, 0.74, luma) * (1.0 - smoothstep(0.86, 0.97, luma));`,
+            `    float edgeWeight = clamp(softAlphaEdge * 0.92 + crestRim * 0.82 + inkEdge * 0.45, 0.0, 1.0);`,
+            `    float mtnMask = farMask * ridgeMask * edgeWeight;`,
+            `    if (mtnMask > 0.015) {`,
+            `      float h = fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);`,
+            `      float h2 = fract(h * 19.371 + 0.17);`,
+            `      float ph = ${inputs.t} * (1.65 + ${inputs.high} * 2.2) + h * 6.28318;`,
+            // 與 360° 山谷煙霧完全一致的切線螢幕風向（tangXZ 恆指向鏡頭右側，360° 皆同向隨風飄散！）
+            `      vec2 tangXZ = normalize(vec2(p.z, -p.x) + vec2(0.0001));`,
+            `      float distScale = 0.22 + dCamM * 0.024;`,
+            `      float grainLift = (0.35 + 0.65 * h) * edgeAmt * mtnMask;`,
+            `      float lateral = (${inputs.windX} * (0.75 + 0.85 * h) + sin(ph + p.y * 0.32) * 0.45) * grainLift * distScale;`,
+            `      float vertical = (-(0.32 + ${inputs.windY} * 0.75 + abs(sin(ph * 0.82 + h2 * 6.28318)) * 0.68)) * grainLift * distScale;`,
+            `      float radialCurl = cos(ph * 0.9 + p.x * 0.25) * 0.28 * grainLift * distScale;`,
+            `      vec2 radXZ = normalize(p.xz + vec2(0.0001));`,
+            `      ${outputs.gsplat}.center = p + vec3(tangXZ.x * lateral + radXZ.x * radialCurl, vertical, tangXZ.y * lateral + radXZ.y * radialCurl);`,
+            // 遠山邊緣潑濺微縮化作細膩墨煙顆粒，讓山巒輪廓如水墨被風吹出細粒煙韻！
+            `      float shrink = mix(1.0, 0.42 + h2 * 0.30, clamp(grainLift * 1.15, 0.0, 1.0));`,
+            `      ${outputs.gsplat}.scales = ${outputs.gsplat}.scales * shrink;`,
+            `      ${outputs.gsplat}.rgba.a *= mix(1.0, 0.72 + 0.28 * h2, clamp(grainLift * 0.75, 0.0, 0.65));`,
+            `    }`,
+            `  }`,
+            `}`,
+            // C2) 「聲擾」全幅山水顆粒浮動：僅於使用者主動開啟「聲擾」開關且有麥克風聲音時生效
             `float effAmt = ${inputs.amt} * soundDrive;`,
             `if (isGsplatActive(${outputs.gsplat}.flags) && effAmt > 0.004) {`,
-            `  vec3 p = ${inputs.gsplat}.center;`,
+            `  vec3 p = ${outputs.gsplat}.center;`,
             `  float h = fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453);`,
             `  float h2 = fract(h * 19.371 + 0.17);`,
             `  float phase = ${inputs.t} * (1.45 + ${inputs.high} * 2.4);`,
-            // 1) 整幅山水連綿聲浪波動（OpenCV 負 y 代表向天空升起）
             `  vec3 wave = vec3(`,
             `    sin(phase + p.y * 0.45 + p.z * 0.28) * 0.85,`,
             `    -(0.35 + 0.65 * sin(phase * 0.82 + p.x * 0.36 + p.z * 0.24)) * 1.25,`,
             `    cos(phase * 0.9 + p.x * 0.32 - p.y * 0.28) * 0.72`,
             `  );`,
-            // 2) 顆粒子微擾飛散（發聲時山水化為靈動墨粒浮動，聲止即絲滑凝結回清晰畫卷）
             `  vec3 scatter = vec3(`,
             `    sin(phase * 1.35 + h * 6.28318) * 0.72,`,
             `    -(abs(sin(phase * 0.95 + h2 * 6.28318)) * 1.15),`,
@@ -250,15 +298,20 @@ export class SplatEngine {
   _syncMeshFloatModifiers(attach) {
     if (this._modifiersAttached === attach) return;
     this._modifiersAttached = attach;
+    const resetUniforms = (u) => {
+      u.amt.value = 0;
+      u.mtnEdge.value = 0;
+      u.lvl.value = 0;
+      u.bass.value = 0;
+      u.high.value = 0;
+      u.windX.value = 0;
+      u.windY.value = 0;
+      u.windSpd.value = 0;
+      u.overlook.value = 0;
+      u.closeup.value = 0;
+    };
     for (const layer of this.layers) {
-      if (!attach) {
-        layer.floatUniforms.amt.value = 0;
-        layer.floatUniforms.lvl.value = 0;
-        layer.floatUniforms.bass.value = 0;
-        layer.floatUniforms.high.value = 0;
-        layer.floatUniforms.overlook.value = 0;
-        layer.floatUniforms.closeup.value = 0;
-      }
+      if (!attach) resetUniforms(layer.floatUniforms);
       for (const k in layer.meshes) {
         const mesh = layer.meshes[k];
         mesh.objectModifier = attach ? this._createSoundFloatModifier(layer.floatUniforms) : undefined;
@@ -267,14 +320,7 @@ export class SplatEngine {
       }
     }
     if (this.boatLayer?.floatUniforms) {
-      if (!attach) {
-        this.boatLayer.floatUniforms.amt.value = 0;
-        this.boatLayer.floatUniforms.lvl.value = 0;
-        this.boatLayer.floatUniforms.bass.value = 0;
-        this.boatLayer.floatUniforms.high.value = 0;
-        this.boatLayer.floatUniforms.overlook.value = 0;
-        this.boatLayer.floatUniforms.closeup.value = 0;
-      }
+      if (!attach) resetUniforms(this.boatLayer.floatUniforms);
       for (const b of this.boats) {
         for (const inst of b.instances) {
           inst.mesh.objectModifier = attach
@@ -737,7 +783,7 @@ export class SplatEngine {
     yaw,
     pitch,
     push,
-    { allowRender = true, strafe = 0, elevate = 0, zoomMul = 1, dt = 0.016, sound = null } = {}
+    { allowRender = true, strafe = 0, elevate = 0, zoomMul = 1, dt = 0.016, sound = null, wind = null } = {}
   ) {
     if (!this.sceneData) return { views: [], mist: 0, yaw, pendingSegment: false };
 
@@ -749,12 +795,23 @@ export class SplatEngine {
     // 1. 驅動原始場景提取出的真實 3D 漁船滑行與水波浮沉（位於獨立 ~1,100 點雲畫布，完全不影響背景 24 萬點靜態山水）
     this._updateRealBoats(dt, sound, true);
 
-    // 2. 平滑過渡「整幅山水聲擾粒子」強度；安靜時不耗費重建，發聲時整幅 3D 山水化粒擾動，聲止或關閉時完整歸位
+    const snd = sound || { level: 0, bass: 0, high: 0, micActive: false, source: 'off' };
+    const wnd = wind || { vx: 0, vy: 0, speed: 0 };
+
+    // 2. 平滑過渡「聲擾（整幅山水）」與「聆風（遠山邊緣顆粒）」強度；安靜時不耗費重建，聲止即優雅歸位
     const targetFloat = this.particleFloatEnabled && this.gpuFloatSupported ? 1 : 0;
     const prevFloatAmt = this.particleFloatAmt;
     this.particleFloatAmt += (targetFloat - this.particleFloatAmt) * (1 - Math.exp(-dt * 4.5));
     if (Math.abs(this.particleFloatAmt - targetFloat) < 0.002) {
       this.particleFloatAmt = targetFloat;
+    }
+
+    const micListening = Boolean(snd.micActive || snd.source === 'mic-test');
+    const targetMtnEdge = micListening && this.gpuFloatSupported ? 1 : 0;
+    const prevMtnEdgeAmt = this.mtnEdgeAmt;
+    this.mtnEdgeAmt += (targetMtnEdge - this.mtnEdgeAmt) * (1 - Math.exp(-dt * 4.5));
+    if (Math.abs(this.mtnEdgeAmt - targetMtnEdge) < 0.002) {
+      this.mtnEdgeAmt = targetMtnEdge;
     }
 
     // 依鏡頭抬升、俯視與拉遠離軸幅度平滑啟用「俯瞰屋頂針刺收斂」
@@ -778,18 +835,26 @@ export class SplatEngine {
       this.closeupAmt = targetCloseup;
     }
 
-    const snd = sound || { level: 0, bass: 0, high: 0 };
     const soundDrive = Math.min(1.85, (snd.level || 0) * 1.45 + (snd.bass || 0) * 0.95 + (snd.high || 0) * 0.65);
+    const windDrive = Math.min(1.85, soundDrive * 0.72 + (wnd.speed || 0) * 0.65);
     const prevSoundDrive = this._prevFloatDrive || 0;
+    const prevWindDrive = this._prevWindDrive || 0;
     this._prevFloatDrive = soundDrive;
+    this._prevWindDrive = windDrive;
 
     const floatActive = this.gpuFloatSupported && (this.particleFloatAmt > 0.001 || prevFloatAmt > 0.001);
+    const mtnEdgeActive =
+      this.gpuFloatSupported &&
+      (this.mtnEdgeAmt > 0.001 || prevMtnEdgeAmt > 0.001) &&
+      (windDrive > 0.012 || prevWindDrive > 0.012);
     const overlookActive = this.overlookAmt > 0.015;
     const closeupActive = this.closeupAmt > 0.015;
-    const modifierNeeded = floatActive || overlookActive || closeupActive;
+    const modifierNeeded = floatActive || mtnEdgeActive || overlookActive || closeupActive;
     const soundMovedSplats =
-      floatActive &&
-      (soundDrive > 0.006 || prevSoundDrive > 0.006 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.001);
+      (floatActive &&
+        (soundDrive > 0.006 || prevSoundDrive > 0.006 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.001)) ||
+      (mtnEdgeActive &&
+        (windDrive > 0.012 || prevWindDrive > 0.012 || Math.abs(this.mtnEdgeAmt - prevMtnEdgeAmt) > 0.001));
 
     const staticGenInterval = this.isSoftwareWebGL ? 240 : 60;
     const overlookDelta = Math.abs(this.overlookAmt - this._appliedOverlookAmt);
@@ -811,15 +876,20 @@ export class SplatEngine {
       if (justAttached) {
         this._syncMeshFloatModifiers(true);
       }
-      if (floatActive) {
-        this._floatClock += dt * (1.0 + (snd.level || 0) * 1.35);
+      if (floatActive || mtnEdgeActive) {
+        this._floatClock += dt * (1.0 + (snd.level || 0) * 1.2 + (wnd.speed || 0) * 0.65);
       }
+      const soundOn = floatActive || mtnEdgeActive;
       const syncUniforms = (u) => {
         u.amt.value = floatActive ? this.particleFloatAmt : 0;
-        u.lvl.value = floatActive ? snd.level || 0 : 0;
-        u.bass.value = floatActive ? snd.bass || 0 : 0;
-        u.high.value = floatActive ? snd.high || 0 : 0;
+        u.mtnEdge.value = mtnEdgeActive ? this.mtnEdgeAmt : 0;
+        u.lvl.value = soundOn ? snd.level || 0 : 0;
+        u.bass.value = soundOn ? snd.bass || 0 : 0;
+        u.high.value = soundOn ? snd.high || 0 : 0;
         u.t.value = this._floatClock;
+        u.windX.value = mtnEdgeActive ? wnd.vx || 0 : 0;
+        u.windY.value = mtnEdgeActive ? wnd.vy || 0 : 0;
+        u.windSpd.value = mtnEdgeActive ? wnd.speed || 0 : 0;
         u.overlook.value = this.overlookAmt;
         u.closeup.value = this.closeupAmt;
       };
@@ -856,7 +926,7 @@ export class SplatEngine {
       w !== this._lastState.w ||
       h !== this._lastState.h;
 
-    const floatGenInterval = this._lastRenderMs > 40 ? Math.min(240, this._lastRenderMs * 2.8) : 0;
+    const floatGenInterval = this._lastRenderMs > 32 ? Math.min(220, this._lastRenderMs * 3.0) : 0;
     const dueFloatGen =
       soundMovedSplats &&
       this._modifiersAttached &&
@@ -923,10 +993,11 @@ export class SplatEngine {
       this._lastState = { yaw, pitch, push, strafe, elevate, zoomMul, w, h };
 
       // 若實體裝置連續 3 幀跑連續聲動 GPU 顆粒重排過慢，關閉連續聲動但保留靜態俯瞰與近距保護
-      if (dueFloatGen && renderMs > 125) {
+      if (!this.isSoftwareWebGL && dueFloatGen && renderMs > 125) {
         this._slowFloatStreak = (this._slowFloatStreak || 0) + 1;
         if (this._slowFloatStreak >= 3) {
           this.particleFloatAmt = 0;
+          this.mtnEdgeAmt = 0;
           this.gpuFloatSupported = false;
           this._slowFloatStreak = 0;
           if (!overlookActive && !closeupActive) this._syncMeshFloatModifiers(false);
