@@ -300,11 +300,12 @@ const SCULPTED_FRAG = /* glsl */ `
 
 const MORPH_VERT = /* glsl */ `
   uniform float uTime;
-  uniform float uProgress;     // 0..1 貫穿 6.2 秒「空中緩繞一圈＋邊顆粒化邊化鵬」全歷程
-  uniform float uCondenseFade; // 前三幕維持 1.0，末段實羽結晶時平滑化為翼後流光
+  uniform float uProgress;     // 0..1 貫穿幻化全歷程（正向：魚化鳥；反向：鳥俯衝散粒再聚合成魚）
+  uniform float uCondenseFade; // 凝形期間維持 1.0，實形結晶後平滑淡化為星塵尾流
   uniform float uWingFlap;     // 粒子凝鵬成形後的微幅展翅呼吸相位
   uniform float uPixelRatio;
-  uniform vec3 uTrailVec;      // 空中緩繞切線反方向（已轉入粒子局部座標），拖曳出流暢水墨繞空星帶！
+  uniform vec3 uTrailVec;      // 空中飛行切線反方向（粒子局部座標），拖曳出流暢水墨星帶！
+  uniform float uReverse;      // 0.0 = 巨鯤化大鵬, 1.0 = 大鵬散粒聚合成巨鯤！
 
   attribute vec3 aTarget;
   attribute vec3 aSrcColor;
@@ -319,20 +320,29 @@ const MORPH_VERT = /* glsl */ `
   varying float vLock;
 
   void main() {
-    float delay = aMeta.w;
-    // 粒子依序釋出：巨鯤繞空前半圈即從尾至首不斷脫落化粒，一邊隨圓弧流曳，一邊匯聚雕塑出飛翔中的大鵬！
+    float rev = step(0.5, uReverse);
+    // 正向：胸心鷹首率先定形；反向：大鵬外翼與鳳尾率先爆散成粒（呼應實羽由外向內消融），再向內聚合成俯衝巨鯤！
+    float delay = mix(aMeta.w, max(0.0, 0.24 - aMeta.w), rev);
     float localP = clamp((uProgress - delay) / max(0.08, 1.0 - delay), 0.0, 1.0);
 
-    // 凝形節奏：localP 達 0.62 時 100% 鎖定至飛行中的大鵬真實 3D 表面輪廓（胸心與鷹首率先成形，翼尖與七羽鳳尾緊隨凝定！）
-    float streamP = clamp(localP / 0.62, 0.0, 1.0);
+    float lockAt = mix(0.62, 0.78, rev);
+    float streamP = clamp(localP / lockAt, 0.0, 1.0);
     float gather = smoothstep(0.06, 1.0, streamP);
     gather = gather * gather * (3.0 - 2.0 * gather);
 
-    vec3 targetPos = aTarget;
-    // 粒子凝鵬成形後，雙翼粒子隨盤旋微振同步起伏，與隨後結晶的 3D 實羽 100% 同頻
-    float wingArm = max(0.0, abs(targetPos.x) - 0.30);
-    targetPos.y += sin(uWingFlap) * wingArm * 0.055 * gather;
-    // 鎖定狀態保有細微「活體水墨星微」脈動，維持粒子靈韻而不糊化輪廓
+    vec3 startPt = mix(position, aTarget, rev);
+    vec3 targetPos = mix(aTarget, position, rev);
+
+    if (rev < 0.5) {
+      // 正向粒子凝鵬成形後，雙翼粒子隨盤旋微振同步起伏
+      float wingArm = max(0.0, abs(targetPos.x) - 0.30);
+      targetPos.y += sin(uWingFlap) * wingArm * 0.055 * gather;
+    } else {
+      // 反向粒子聚合成巨鯤時，讓魚尾粒子隨俯衝入水微幅柔韌擺動
+      float tailArm = smoothstep(-0.2, 1.5, targetPos.x);
+      targetPos.z += sin(uWingFlap - tailArm * 3.2) * 0.14 * tailArm * gather;
+    }
+
     float breathe = gather * (1.0 - max(0.0, (uProgress - 0.72) / 0.28) * 0.5);
     targetPos += vec3(
       sin(uTime * 3.1 + aMeta.x * 2.3),
@@ -340,21 +350,28 @@ const MORPH_VERT = /* glsl */ `
       sin(uTime * 2.4 - aMeta.x * 1.7)
     ) * 0.016 * breathe;
 
-    vec3 pos = mix(position, targetPos, gather);
+    vec3 pos = mix(startPt, targetPos, gather);
 
-    // 空中緩繞切線尾流：粒子在崩解與匯聚途中沿圓弧切線後方柔美拖曳成書法流墨帶，鎖定凝形時完全收束歸零！
+    // 空中切線尾流與星旋散開：反向歸鯤時前段刻意多一份向四周綻散的墨霧張力，再緊密收束聚成魚形！
     float swirlEnv = sin(streamP * 3.14159) * smoothstep(0.0, 0.14, streamP);
-    float trailLag = swirlEnv * (0.55 + delay * 2.45 + fract(aMeta.x * 1.7) * 0.65) * (1.0 - gather * 0.85);
+    float scatterBoost = mix(1.0, 1.48, rev);
+    float trailLag = swirlEnv * (0.55 + delay * 2.45 + fract(aMeta.x * 1.7) * 0.65) * (1.0 - gather * 0.85) * mix(1.0, 1.25, rev);
     pos += uTrailVec * trailLag;
 
+    if (rev > 0.5) {
+      // 鳥散作粒時先沿羽翼外展方向舒展飄散，視覺上清晰呈現「先散開、再聚魚」
+      vec3 burstDir = normalize(startPt + vec3(0.001, 0.02, 0.001));
+      pos += burstDir * (swirlEnv * (0.38 + fract(aMeta.x * 2.9) * 0.44) * (1.0 - gather * 0.72));
+    }
+
     float ang = aMeta.x + uTime * aMeta.z * 0.58 + streamP * 3.4 * sign(aMeta.z);
-    float rad = aMeta.y * swirlEnv * (1.0 - gather * 0.64);
+    float rad = aMeta.y * swirlEnv * scatterBoost * (1.0 - gather * 0.64);
 
     pos.x += cos(ang) * rad * 0.92;
     pos.y += sin(ang * 0.9) * rad * 0.62 + swirlEnv * 0.18;
     pos.z += sin(ang) * rad * 0.84;
 
-    // 實羽結晶後（uCondenseFade < 0.99），僅外緣星塵輕柔化作翼後流光飄散
+    // 實形結晶後（uCondenseFade < 0.99），外緣星塵輕柔化作流光水霧飄散
     if (uCondenseFade < 0.99) {
       float drift = 1.0 - uCondenseFade;
       pos += uTrailVec * (drift * (1.1 + fract(aMeta.x) * 1.2));
@@ -362,8 +379,9 @@ const MORPH_VERT = /* glsl */ `
       pos.y += sin(aMeta.x * 1.7) * drift * 0.26;
     }
 
-    // 色彩演進：匯流途中泛起溫潤流金與淡桃紅筆韻，一旦鎖定成形便忠實呈現大鵬真實濃墨羽、宣白胸與桃紅羽尖！
-    vec3 baseCol = mix(aSrcColor, aDstColor, smoothstep(0.18, 0.78, streamP));
+    vec3 startCol = mix(aSrcColor, aDstColor, rev);
+    vec3 endCol = mix(aDstColor, aSrcColor, rev);
+    vec3 baseCol = mix(startCol, endCol, smoothstep(0.18, 0.78, streamP));
     if (aKind > 0.5 && aKind < 1.5) {
       baseCol = mix(baseCol, vec3(0.96, 0.88, 0.70), 0.72 * swirlEnv + 0.08 * gather);
     } else if (aKind >= 1.5) {
@@ -374,7 +392,6 @@ const MORPH_VERT = /* glsl */ `
     vAngle = ang;
     vLock = gather;
 
-    // 凝形階段維持飽滿濃密顯影，讓 2,800 顆粒子清楚雕塑出空中盤旋的立體水墨大鵬！
     float birth = smoothstep(0.0, 0.10, localP);
     vAlpha = uCondenseFade * birth * mix(0.70 + swirlEnv * 0.28, 0.95, gather);
 
@@ -1163,6 +1180,7 @@ export class KunPeng3D {
         uWingFlap: { value: 0 },
         uPixelRatio: { value: this.dpr },
         uTrailVec: { value: new THREE.Vector3(-1, 0, 0) },
+        uReverse: { value: 0.0 },
       },
       vertexShader: MORPH_VERT,
       fragmentShader: MORPH_FRAG,
@@ -1253,7 +1271,7 @@ export class KunPeng3D {
     const breachDur = 1.70;
     const morphP = phase === 'morph' ? clamp(m.t / morphDur, 0, 1) : 0;
 
-    // 預先計算「空中 360° 緩繞立體圓環」的共用 3D 世界座標與真實切線速度，讓巨鯤、2,800 顆粒子與大鵬同軸無縫接力！
+    // 預先計算「空中 360° 緩繞立體圓環」與「歸航盤旋俯衝化鯤」的共用 3D 世界座標與真實切線速度！
     let loopPosW = null;
     const loopVelW = this._tmpVel.set(loopDir * 6.0, 1.2, -4.0);
     if (phase === 'morph') {
@@ -1277,6 +1295,40 @@ export class KunPeng3D {
       if (loopVelW.lengthSq() < 0.04) {
         loopVelW.set(-loopDir * Math.sin(theta) * 4.2, Math.cos(theta) * 2.2, worldVz);
       }
+    } else if (phase === 'return_shore') {
+      // 歸航四幕共用 3D 軌跡：0–4.20s 高空盤旋一圈 → 4.20–7.95s 俯衝散粒聚魚 → 7.95–9.00s 巨鯤入水拉平！
+      const rt = m.t;
+      let retZ = -0.15;
+      let worldVz = 0;
+      if (rt <= 4.20) {
+        const cp = clamp(rt / 4.20, 0, 1);
+        const endTheta = Math.PI * 2 + Math.PI * 0.18;
+        const theta = (cp + 0.025 * Math.sin(cp * Math.PI * 2)) * endTheta;
+        const rawZ = -0.15 + Math.cos(theta) * 0.48 - Math.sin(theta) * 1.12;
+        retZ = lerp(-3.6, rawZ, smoothstep(0.0, 0.28, cp));
+        const dThetaDt = (endTheta / 4.20) * (1 + 0.05 * Math.PI * Math.cos(cp * Math.PI * 2));
+        worldVz = (-Math.sin(theta) * 0.48 - Math.cos(theta) * 1.12) * dThetaDt * 1.25;
+      } else if (rt <= 7.95) {
+        const dp = clamp((rt - 4.20) / 3.75, 0, 1);
+        retZ = lerp(-0.12, 0.20, Math.sin(dp * Math.PI * 0.72)) + Math.sin(dp * Math.PI) * 0.42;
+        worldVz = Math.cos(dp * Math.PI) * 0.65;
+      } else {
+        const wp01 = clamp((rt - 7.95) / 1.05, 0, 1);
+        retZ = lerp(0.18, -0.85, smoothstep(0.0, 1.0, wp01));
+        worldVz = -0.95 * (1 - wp01);
+      }
+      const wp = this._screenToWorld(m.x, m.y, retZ);
+      loopPosW = wp;
+
+      const dist = Math.max(1.5, this.camera.position.z - retZ);
+      const halfH = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5)) * dist;
+      const halfW = halfH * this.camera.aspect;
+      const worldVx = (m.vx || 0) * halfW * 2;
+      const worldVy = -(m.vy || 0) * halfH * 2;
+      loopVelW.set(worldVx, worldVy, worldVz);
+      if (loopVelW.lengthSq() < 0.04) {
+        loopVelW.set(-loopDir * 2.4, rt > 4.20 && rt < 8.1 ? -3.2 : 0.4, -1.2);
+      }
     }
 
     if (phase === 'morph' && this.lastPhase !== 'morph') {
@@ -1286,7 +1338,7 @@ export class KunPeng3D {
       this.pengVel.copy(loopVelW).normalize().multiplyScalar(10.0);
       this.pengRig.smoothedForward.copy(this.pengVel).normalize();
       this.pengRig.prevForward.copy(this.pengRig.smoothedForward);
-      this.pengRig.smoothedBank = loopDir * 0.42;
+      this.pengRig.smoothedBank = -loopDir * 0.42;
       this.pengRig.glideBlend = 0.90;
       this.forwardSpeed = 10;
       this.lateralSpeed = 0;
@@ -1309,16 +1361,13 @@ export class KunPeng3D {
 
     const oceanSmooth = oceanProgress * oceanProgress * (3 - 2 * oceanProgress);
 
-    // === 1. 大鵬 3D 飛行與空中緩繞凝形（6.2 秒 360° 空中緩繞：巨鯤邊繞邊化粒 → 粒子帶繞空凝鵬 → 實羽結晶展翼出海！）===
-    //   0.00–2.85s (0°–165°): 柔韌 3D 巨鯤沿高空圓弧緩繞並自尾至首消融成流曳星帶
-    //   1.55–4.35s (90°–252°): 2,800 顆水墨粒子沿圓弧滑翔並在行進間凝聚雕塑出立體飛翔的「粒子大鵬」
-    //   4.25–6.20s (246°–360°): 實羽自胸心鷹首向外沿雙翼與七尾有機結晶（uMaterialize: 0→1），完成圓環後順勢振翅飛入滄海！
+    // === 1. 大鵬 3D 飛行、空中緩繞凝形與歸航盤旋俯衝消融 ===
     const showPeng =
       (phase === 'morph' && m.t > 4.25) ||
       phase === 'soar_out' ||
       phase === 'sea_voyage' ||
-      phase === 'return_shore';
-    const updatePeng = phase === 'morph' || showPeng;
+      (phase === 'return_shore' && m.t < 5.80);
+    const updatePeng = phase === 'morph' || (phase === 'return_shore' && m.t < 6.40) || showPeng;
 
     this.pengRig.group.visible = showPeng;
 
@@ -1333,7 +1382,8 @@ export class KunPeng3D {
     const targetPos = new THREE.Vector3(this.pengPos.x, this.pengPos.y, this.pengPos.z);
 
     if (updatePeng) {
-      const fadeOut = phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
+      const fadeOut =
+        phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 5.35) / 0.45, 0, 1) : 1;
       pengAlpha = showPeng ? fadeOut : 0;
 
       if (phase === 'morph') {
@@ -1409,12 +1459,17 @@ export class KunPeng3D {
           }
         }
       } else if (phase === 'return_shore') {
-        targetPos.set(-2.2, 2.0, -7.0);
-        targetForwardSpeed = 14;
-        targetLateralSpeed = -6.0;
-        targetDeparture = clamp(m.t / 1.8, 0, 1);
-        glideTarget = 0.5;
-        bankHint = -0.32;
+        // 歸航第一～二幕：大鵬先於山谷上空盤旋一整圈 (0..4.20s)，再收翼俯衝並由翼尖向胸心消融散粒 (4.30..5.75s)！
+        const wp = loopPosW || this._screenToWorld(m.x, m.y, -0.15);
+        targetPos.set(wp.x, wp.y, wp.z);
+        targetForwardSpeed = m.t < 4.20 ? 13 : lerp(13, 22, clamp((m.t - 4.20) / 1.5, 0, 1));
+        targetLateralSpeed = loopVelW.x * 1.25;
+        targetDeparture = clamp(m.t / 1.5, 0, 1);
+        glideTarget = m.t < 3.95 ? 0.52 + 0.32 * Math.sin(m.t * 1.45) : 0.0;
+        swoopTarget = smoothstep(4.05, 4.85, m.t) * 0.85;
+        bankHint = m.t < 4.20 ? -loopDir * 0.40 : -loopDir * 0.22;
+        // 俯衝後實羽自翼尖與鳳尾向胸心鷹首有機消融散開成 2,800 顆水墨粒子！
+        pengMaterialize = 1.0 - smoothstep(4.30, 5.72, m.t);
       }
 
       const speedSmooth = 1 - Math.exp(-dt * 3.0);
@@ -1423,7 +1478,7 @@ export class KunPeng3D {
       this.departureBlend += (targetDeparture - this.departureBlend) * (1 - Math.exp(-dt * 2.4));
 
       const prevP = this.pengPos.clone();
-      const follow = 1 - Math.exp(-dt * (phase === 'morph' ? 7.2 : 3.2));
+      const follow = 1 - Math.exp(-dt * (phase === 'morph' || phase === 'return_shore' ? 6.8 : 3.2));
       this.pengPos.lerp(targetPos, follow);
 
       const instVy = (this.pengPos.y - prevP.y) / Math.max(0.008, dt);
@@ -1439,6 +1494,13 @@ export class KunPeng3D {
           lerp(vyL, 2.4, outBlend),
           lerp(vzL, -11.5, outBlend)
         );
+      } else if (phase === 'return_shore') {
+        const dirLen = Math.max(0.1, loopVelW.length());
+        const diving = smoothstep(4.10, 4.90, m.t);
+        const vxR = (loopVelW.x / dirLen) * lerp(9.2, 8.2, diving);
+        const vyR = (loopVelW.y / dirLen) * lerp(6.2, 9.8, diving) - diving * 2.2;
+        const vzR = (loopVelW.z / dirLen) * 7.2;
+        this.pengVel.set(vxR, vyR, vzR);
       } else {
         this.pengVel.set(this.lateralSpeed * 0.62, instVy * 2.2, -this.forwardSpeed);
       }
@@ -1446,9 +1508,11 @@ export class KunPeng3D {
       const rigScale =
         phase === 'morph'
           ? lerp(0.86, 0.98, smoothstep(0.45, 0.92, morphP))
-          : phase === 'soar_out'
-            ? lerp(0.98, 1.02, clamp(m.t / 1.2, 0, 1))
-            : 1.02;
+          : phase === 'return_shore'
+            ? lerp(0.96, 0.84, smoothstep(0.0, 1.2, m.t)) * lerp(1.0, 0.94, smoothstep(4.2, 5.7, m.t))
+            : phase === 'soar_out'
+              ? lerp(0.98, 1.02, clamp(m.t / 1.2, 0, 1))
+              : 1.02;
       this.pengRig.group.scale.setScalar(rigScale);
       this.pengWorldPos.copy(this.pengPos);
 
@@ -1521,27 +1585,32 @@ export class KunPeng3D {
     this.camera.up.set(Math.sin(this.camRoll), Math.cos(this.camRoll), 0);
     this.camera.lookAt(this.camLookSmooth);
 
-    // === 3. 更新雙翼尖 3D 墨韻流雲氣軌（於大鵬出航與滄海高速疾飛時拖曳出飄逸渦流！）===
+    // === 3. 更新雙翼尖 3D 墨韻流雲氣軌（於大鵬出航、滄海疾飛與歸航盤旋時拖曳出飄逸渦流！）===
     const trailOpacity =
-      showPeng && (phase === 'soar_out' || phase === 'sea_voyage')
-        ? pengAlpha * clamp((this.forwardSpeed - 12) / 16, 0.15, 1.0)
+      showPeng && (phase === 'soar_out' || phase === 'sea_voyage' || (phase === 'return_shore' && m.t < 4.5))
+        ? pengAlpha * clamp((this.forwardSpeed - 11) / 16, 0.16, 1.0) * (phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 3.6) / 0.9, 0, 1) : 1)
         : 0;
     this._updateWingtipTrails(dt, showPeng && trailOpacity > 0.02, trailOpacity, this.forwardSpeed, this.lateralSpeed);
 
-    // === 4. 更新柔韌活體 3D 雕塑巨鯤（水鄉潛游 → 蓄力破水靈活擺尾躍空 → 空中緩繞前半圈同時自尾至首顆粒化消融！）===
+    // === 4. 更新柔韌活體 3D 雕塑巨鯤（水鄉潛游 → 蓄力破水緩繞化粒，以及歸航俯衝時由粒子自首至尾凝實成魚入水！）===
     const showKun =
       this.kunGroup &&
-      ((phase === 'kun' && oceanProgress < 0.35) || phase === 'breach' || (phase === 'morph' && m.t < 2.95));
+      ((phase === 'kun' && oceanProgress < 0.35) ||
+        phase === 'breach' ||
+        (phase === 'morph' && m.t < 2.95) ||
+        (phase === 'return_shore' && m.t >= 6.45));
+    // 歸航俯衝後半段 (m.t >= 5.20) 先在背景追蹤巨鯤姿態，確保 2,800 顆粒子無縫對齊並鎖定至俯衝魚形！
+    const updateKunPose = this.kunGroup && (showKun || (phase === 'return_shore' && m.t >= 5.20));
 
     if (this.kunGroup) {
-      this.kunGroup.visible = showKun;
-      if (showKun) {
+      this.kunGroup.visible = Boolean(showKun);
+      if (updateKunPose) {
         const prevX = this.pose.x;
         const prevY = this.pose.y;
         const prevZ = this.pose.z;
 
         let wp;
-        if (phase === 'morph' && loopPosW) {
+        if ((phase === 'morph' || phase === 'return_shore') && loopPosW) {
           wp = loopPosW;
         } else {
           let wZ = -0.85;
@@ -1553,8 +1622,9 @@ export class KunPeng3D {
           wp = this._screenToWorld(m.x, m.y, wZ);
         }
 
+        const justInitReturnKun = phase === 'return_shore' && m.t >= 5.20 && m.t < 5.32;
         const follow = 1 - Math.exp(-dt * (phase === 'kun' ? 8.5 : 10.5));
-        if (!this.kunQuatInit) {
+        if (!this.kunQuatInit || justInitReturnKun) {
           this.pose.x = wp.x;
           this.pose.y = wp.y;
           this.pose.z = wp.z;
@@ -1564,7 +1634,7 @@ export class KunPeng3D {
           this.pose.z += (wp.z - this.pose.z) * follow;
         }
 
-        // 計算真實 3D 切線前進方向向量（無萬向鎖、絕不顛倒、過彎自然壓坡！）
+        // 計算真實 3D 切線前進方向向量（無萬向鎖、絕不顛倒、過彎與俯衝自然壓坡！）
         const desiredFwd = this._tmpFwd;
         let bankAngle = 0;
         if (phase === 'kun') {
@@ -1580,18 +1650,29 @@ export class KunPeng3D {
           } else {
             desiredFwd.set(loopDir * 0.75, 0.58, 0.25).normalize();
           }
-          // 破水騰躍時帶著自然優雅的側身翻轉弧度，入環前順勢銜接盤旋內傾壓坡
           bankAngle = -loopDir * (Math.sin(bp * Math.PI) * 0.34 + smoothstep(0.55, 1.0, bp) * 0.22);
+        } else if (phase === 'return_shore') {
+          // 歸航俯衝入水：先沿俯衝弧線直指湖面，破浪入水後 (7.95..9.00s) 優雅拉平銜接水下潛游！
+          const levelBlend = smoothstep(7.95, 8.85, m.t);
+          const diveDir = this._tmpZ.copy(loopVelW).normalize();
+          desiredFwd
+            .set(
+              lerp(diveDir.x, (m.dir || -loopDir) * 0.96, levelBlend),
+              lerp(clamp(diveDir.y, -0.82, 0.10), 0.0, levelBlend),
+              lerp(diveDir.z * 0.65 + 0.15, 0.24, levelBlend)
+            )
+            .normalize();
+          bankAngle = -loopDir * lerp(0.24, 0.04, levelBlend);
         } else {
           // morph 前半圈：沿 360° 空中立體圓環真實 3D 切線流暢緩繞，始終背朝天、順圓心自然內傾壓坡！
           desiredFwd.copy(loopVelW).normalize();
           bankAngle = -loopDir * (0.36 + 0.14 * Math.sin(morphP * Math.PI * 3.0));
         }
 
-        if (!this.kunQuatInit) {
+        if (!this.kunQuatInit || justInitReturnKun) {
           this.kunSmoothedFwd.copy(desiredFwd);
         } else {
-          this.kunSmoothedFwd.lerp(desiredFwd, 1 - Math.exp(-dt * (phase === 'kun' ? 4.2 : 6.2))).normalize();
+          this.kunSmoothedFwd.lerp(desiredFwd, 1 - Math.exp(-dt * (phase === 'kun' ? 4.2 : 6.4))).normalize();
         }
 
         // 巨鯤局部座標：頭部為 -X、背鰭為 +Y、左側為 +Z → localX = -fwd
@@ -1605,7 +1686,6 @@ export class KunPeng3D {
         }
         const localY = this._tmpY.crossVectors(localZ, localX).normalize();
 
-        // 繞前進軸 (kunSmoothedFwd) 施加優雅自然內傾壓坡
         if (Math.abs(bankAngle) > 0.001) {
           const bankQ = this._tmpQuat.setFromAxisAngle(this.kunSmoothedFwd, bankAngle);
           localY.applyQuaternion(bankQ);
@@ -1614,31 +1694,64 @@ export class KunPeng3D {
 
         this._tmpMat.makeBasis(localX, localY, localZ);
         const targetQ = this._tmpQuat.setFromRotationMatrix(this._tmpMat);
-        if (!this.kunQuatInit) {
+        if (!this.kunQuatInit || justInitReturnKun) {
           this.kunQuat.copy(targetQ);
           this.kunQuatInit = true;
         } else {
           this.kunQuat.slerp(targetQ, 1 - Math.exp(-dt * (phase === 'kun' ? 5.2 : 7.5)));
         }
 
-        const isAirborne = phase !== 'kun';
-        const kunDissolve = phase === 'morph' ? smoothstep(0.04, 0.44, morphP) : 0;
-        const morphFade = phase === 'morph' ? clamp(1 - Math.max(0, morphP - 0.39) / 0.085, 0, 1) : 1;
-        const kunAlpha = (isAirborne ? 1.0 : 0.68 * clamp(1 - oceanProgress * 3, 0, 1)) * morphFade;
-        const kunScale = isAirborne ? (phase === 'morph' ? lerp(0.98, 0.90, smoothstep(0.0, 0.42, morphP)) : 0.98) : 0.76;
+        const isReturnPlunge = phase === 'return_shore';
+        const submergedAmt =
+          phase === 'kun'
+            ? 0.82
+            : isReturnPlunge
+              ? smoothstep(7.80, 8.45, m.t) * 0.82
+              : 0.0;
+        const isAirborne = submergedAmt < 0.4;
+        const kunDissolve =
+          phase === 'morph'
+            ? smoothstep(0.04, 0.44, morphP)
+            : isReturnPlunge
+              ? 1.0 - smoothstep(6.50, 7.55, m.t) // 自魚首率先凝實，一路掃向軀幹與長紗尾鰭！
+              : 0;
+        const morphFade =
+          phase === 'morph'
+            ? clamp(1 - Math.max(0, morphP - 0.39) / 0.085, 0, 1)
+            : isReturnPlunge
+              ? smoothstep(6.45, 6.75, m.t)
+              : 1;
+        const baseOpacity =
+          phase === 'kun'
+            ? 0.68 * clamp(1 - oceanProgress * 3, 0, 1)
+            : isReturnPlunge
+              ? lerp(1.0, 0.68, smoothstep(7.85, 8.85, m.t))
+              : 1.0;
+        const kunAlpha = baseOpacity * morphFade;
+        const kunScale =
+          phase === 'kun'
+            ? 0.76
+            : phase === 'morph'
+              ? lerp(0.98, 0.90, smoothstep(0.0, 0.42, morphP))
+              : isReturnPlunge
+                ? lerp(0.94, 0.76, smoothstep(7.85, 8.95, m.t))
+                : 0.98;
 
         this.kunGroup.position.set(this.pose.x, this.pose.y, this.pose.z);
         this.kunGroup.scale.setScalar(kunScale);
         this.kunGroup.quaternion.copy(this.kunQuat);
 
-        // 連續積分擺尾相位（絕無切換頓挫！）＋ 動態躍水拱背、背腹波浪推進與順彎弧度！
+        // 連續積分擺尾相位（絕無切換頓挫！）＋ 動態躍水／俯衝拱背、背腹波浪推進與順彎弧度！
         const bp = phase === 'breach' ? clamp(m.t / breachDur, 0, 1) : 0;
+        const plungeP = isReturnPlunge ? clamp((m.t - 6.45) / 2.55, 0, 1) : 0;
         const flapFreq =
           phase === 'kun'
             ? 2.7
             : phase === 'breach'
               ? lerp(6.4, 4.2, bp)
-              : 3.7;
+              : isReturnPlunge
+                ? lerp(4.8, 2.7, plungeP)
+                : 3.7;
         this.kunSwimPhase += dt * flapFreq;
 
         const flapAmp =
@@ -1646,8 +1759,9 @@ export class KunPeng3D {
             ? 0.88
             : phase === 'breach'
               ? lerp(1.52, 1.18, bp)
-              : 1.08;
-        // 破水起跳先微伏蓄力 (-0.24) → 騰空流暢圓潤拱背 (+0.90) → 空中緩繞隨波舒展呼吸 (+0.38..+0.64)
+              : isReturnPlunge
+                ? lerp(1.28, 0.88, plungeP)
+                : 1.08;
         const archVal =
           phase === 'kun'
             ? 0.08 + Math.sin(this.kunSwimPhase * 0.45) * 0.06
@@ -1655,20 +1769,25 @@ export class KunPeng3D {
               ? bp < 0.16
                 ? lerp(0.08, -0.24, bp / 0.16)
                 : Math.sin(((bp - 0.16) / 0.84) * Math.PI) * 0.78 + 0.12
-              : 0.38 + Math.sin(this.kunSwimPhase * 0.55) * 0.24;
+              : isReturnPlunge
+                ? lerp(-0.46, 0.10, smoothstep(0.15, 0.92, plungeP)) + Math.sin(plungeP * Math.PI) * 0.24
+                : 0.38 + Math.sin(this.kunSwimPhase * 0.55) * 0.24;
         const vertWave =
           phase === 'kun'
             ? 0.06
             : phase === 'breach'
               ? lerp(0.20, 0.15, bp)
-              : 0.14;
-        // 空中緩繞時讓魚身順著圓環曲率自然彎向圓心（頭尾內收、腰背微貼外弧），徹底擺脫僵硬直線感！
+              : isReturnPlunge
+                ? lerp(0.17, 0.06, plungeP)
+                : 0.14;
         const turnBend =
           phase === 'kun'
             ? 0.0
             : phase === 'breach'
               ? -loopDir * smoothstep(0.42, 1.0, bp) * 0.56
-              : -loopDir * (0.68 + Math.sin(morphP * Math.PI * 2.5) * 0.14);
+              : isReturnPlunge
+                ? -loopDir * lerp(0.32, 0.0, plungeP)
+                : -loopDir * (0.68 + Math.sin(morphP * Math.PI * 2.5) * 0.14);
 
         for (const mat of this.kunMaterials) {
           mat.uniforms.uTime.value = this.time;
@@ -1679,55 +1798,92 @@ export class KunPeng3D {
           mat.uniforms.uVertWave.value = vertWave;
           mat.uniforms.uOpacity.value = kunAlpha;
           mat.uniforms.uDissolve.value = kunDissolve;
-          mat.uniforms.uSubmerged.value = isAirborne ? 0.0 : 0.82;
-          mat.uniforms.uWetSpec.value = isAirborne ? 0.94 : 0.25;
+          mat.uniforms.uSubmerged.value = submergedAmt;
+          mat.uniforms.uWetSpec.value = lerp(0.94, 0.25, submergedAmt / 0.82);
           mat.uniforms.uMistColor.value.copy(mistColor);
           mat.uniforms.uOcean.value = oceanProgress;
         }
       }
     }
 
-    // === 5. 更新 2,800 顆 3D 水墨粒子「空中緩繞一圈＋邊顆粒化邊凝鵬」系統 ===
+    // === 5. 更新 2,800 顆 3D 水墨粒子雙向幻化系統（正向：魚緩繞化鳥；反向：鳥盤旋俯衝散粒再聚合成魚！） ===
     if (this.morphPoints && this.morphMaterial) {
-      const inMorph = phase === 'morph' || (phase === 'soar_out' && m.t < 1.05 && this.morphActive);
+      const inForwardMorph = phase === 'morph' || (phase === 'soar_out' && m.t < 1.05 && this.morphActive);
+      const inReverseMorph = phase === 'return_shore' && m.t >= 4.25 && m.t <= 8.05;
+      const inMorph = inForwardMorph || inReverseMorph;
       this.morphPoints.visible = inMorph;
       if (inMorph) {
-        const progress = phase === 'morph' ? morphP : 1.0;
-        // 前 4.65 秒（繞空崩解 → 粒子流帶凝成完整飛翔大鵬）維持 100% 飽滿濃密，4.65–6.20s 隨實羽結晶平滑讓位為翼後流光
-        const condenseFade =
-          phase === 'morph'
-            ? lerp(1.0, 0.16, smoothstep(4.65, morphDur, m.t))
-            : 0.16 * clamp(1.0 - m.t / 1.05, 0, 1);
-        const posBlend = smoothstep(0.06, 0.48, progress);
-        this.morphPoints.position.set(
-          lerp(this.pose.x, this.pengPos.x, posBlend),
-          lerp(this.pose.y, this.pengPos.y, posBlend),
-          lerp(this.pose.z, this.pengPos.z, posBlend)
-        );
-        const morphScale = lerp(0.95, this.pengRig.group.scale.x || 0.95, posBlend);
-        this.morphPoints.scale.setScalar(morphScale);
-        if (this.kunGroup) {
-          this.morphPoints.quaternion.copy(this.kunGroup.quaternion).slerp(this.pengRig.group.quaternion, posBlend);
-        } else {
-          this.morphPoints.quaternion.copy(this.pengRig.group.quaternion);
-        }
+        if (inReverseMorph) {
+          // 反向：4.25–7.25s 鳥俯衝爆散成 2,800 顆水墨粒子再緊密聚合成俯衝巨鯤，6.95–8.05s 隨實鱗凝實淡入水霧！
+          const revProgress = clamp((m.t - 4.25) / 3.00, 0, 1);
+          const condenseFade = lerp(1.0, 0.0, smoothstep(6.95, 8.05, m.t));
+          const posBlend = smoothstep(0.26, 0.72, revProgress);
+          this.morphPoints.position.set(
+            lerp(this.pengPos.x, this.pose.x, posBlend),
+            lerp(this.pengPos.y, this.pose.y, posBlend),
+            lerp(this.pengPos.z, this.pose.z, posBlend)
+          );
+          const morphScale = lerp(this.pengRig.group.scale.x || 0.88, 0.94, posBlend);
+          this.morphPoints.scale.setScalar(morphScale);
+          if (this.kunGroup) {
+            this.morphPoints.quaternion.copy(this.pengRig.group.quaternion).slerp(this.kunGroup.quaternion, posBlend);
+          } else {
+            this.morphPoints.quaternion.copy(this.pengRig.group.quaternion);
+          }
 
-        // 將世界空間的空中圓環切線反方向轉入粒子局部座標，拖曳出沿圓弧飄逸的水墨星帶！
-        const worldBack = this._tmpTrailLocal.copy(phase === 'morph' ? loopVelW : this.pengVel);
-        if (worldBack.lengthSq() > 0.001) {
-          worldBack.normalize().negate();
-        } else {
-          worldBack.set(-loopDir, 0, 0);
-        }
-        this._tmpInvQuat.copy(this.morphPoints.quaternion).invert();
-        worldBack.applyQuaternion(this._tmpInvQuat);
+          const worldBack = this._tmpTrailLocal.copy(loopVelW);
+          if (worldBack.lengthSq() > 0.001) {
+            worldBack.normalize().negate();
+          } else {
+            worldBack.set(loopDir, 0.6, 0).normalize();
+          }
+          this._tmpInvQuat.copy(this.morphPoints.quaternion).invert();
+          worldBack.applyQuaternion(this._tmpInvQuat);
 
-        this.morphMaterial.uniforms.uTime.value = this.time;
-        this.morphMaterial.uniforms.uProgress.value = progress;
-        this.morphMaterial.uniforms.uCondenseFade.value = condenseFade;
-        this.morphMaterial.uniforms.uWingFlap.value = this.pengRig.flapPhase;
-        this.morphMaterial.uniforms.uPixelRatio.value = this.dpr;
-        this.morphMaterial.uniforms.uTrailVec.value.copy(worldBack);
+          this.morphMaterial.uniforms.uTime.value = this.time;
+          this.morphMaterial.uniforms.uProgress.value = revProgress;
+          this.morphMaterial.uniforms.uCondenseFade.value = condenseFade;
+          this.morphMaterial.uniforms.uWingFlap.value = this.kunSwimPhase;
+          this.morphMaterial.uniforms.uPixelRatio.value = this.dpr;
+          this.morphMaterial.uniforms.uTrailVec.value.copy(worldBack);
+          this.morphMaterial.uniforms.uReverse.value = 1.0;
+        } else {
+          const progress = phase === 'morph' ? morphP : 1.0;
+          const condenseFade =
+            phase === 'morph'
+              ? lerp(1.0, 0.16, smoothstep(4.65, morphDur, m.t))
+              : 0.16 * clamp(1.0 - m.t / 1.05, 0, 1);
+          const posBlend = smoothstep(0.06, 0.48, progress);
+          this.morphPoints.position.set(
+            lerp(this.pose.x, this.pengPos.x, posBlend),
+            lerp(this.pose.y, this.pengPos.y, posBlend),
+            lerp(this.pose.z, this.pengPos.z, posBlend)
+          );
+          const morphScale = lerp(0.95, this.pengRig.group.scale.x || 0.95, posBlend);
+          this.morphPoints.scale.setScalar(morphScale);
+          if (this.kunGroup) {
+            this.morphPoints.quaternion.copy(this.kunGroup.quaternion).slerp(this.pengRig.group.quaternion, posBlend);
+          } else {
+            this.morphPoints.quaternion.copy(this.pengRig.group.quaternion);
+          }
+
+          const worldBack = this._tmpTrailLocal.copy(phase === 'morph' ? loopVelW : this.pengVel);
+          if (worldBack.lengthSq() > 0.001) {
+            worldBack.normalize().negate();
+          } else {
+            worldBack.set(-loopDir, 0, 0);
+          }
+          this._tmpInvQuat.copy(this.morphPoints.quaternion).invert();
+          worldBack.applyQuaternion(this._tmpInvQuat);
+
+          this.morphMaterial.uniforms.uTime.value = this.time;
+          this.morphMaterial.uniforms.uProgress.value = progress;
+          this.morphMaterial.uniforms.uCondenseFade.value = condenseFade;
+          this.morphMaterial.uniforms.uWingFlap.value = this.pengRig.flapPhase;
+          this.morphMaterial.uniforms.uPixelRatio.value = this.dpr;
+          this.morphMaterial.uniforms.uTrailVec.value.copy(worldBack);
+          this.morphMaterial.uniforms.uReverse.value = 0.0;
+        }
       }
     }
 

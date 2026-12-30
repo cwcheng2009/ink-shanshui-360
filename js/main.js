@@ -666,7 +666,7 @@ btnKunpeng.addEventListener('click', () => {
 
 btnReturnShore.addEventListener('click', () => {
   if (atmosphere.returnFromOcean()) {
-    showToast('自北冥滄海歸返煙雨水鄉');
+    showToast('大鵬盤空歸返・散粒化鯤重入煙波', 3600);
   }
 });
 

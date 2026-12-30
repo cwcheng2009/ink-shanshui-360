@@ -422,6 +422,17 @@ export class InkAtmosphere {
       m.phase = 'return_shore';
       m.t = 0;
       m.swoopTimer = 0;
+      m.returnStartX = clamp(m.x, 0.16, 0.84);
+      m.returnStartY = clamp(m.y, 0.16, 0.56);
+      m.loopDir = m.returnStartX >= 0.5 ? -1 : 1;
+      m.loopCx = 0.5;
+      m.loopCy = 0.315;
+      m.loopRx = 0.205;
+      m.loopRy = 0.105;
+      m.returnPlunged = false;
+      m.returnMorphSpawned = false;
+      m.loopProgress = 0;
+      m.trail = [];
       return true;
     }
     return false;
@@ -1665,21 +1676,109 @@ export class InkAtmosphere {
 
       this._emitPengFeathers(dt, 12);
     } else if (m.phase === 'return_shore') {
-      // 歸航入畫：大鵬朝遠方山巔飛返，鏡頭自大海平滑飛回煙雨水鄉（持續 2.6 秒）
+      // 歸航化鯤（總長 9.0 秒）：
+      //   0.00–4.20s：大鵬飛返煙雨水鄉上空並優雅盤旋一整圈（360°）
+      //   4.20–7.95s：自圓環上緣收翼俯衝，散作 2,800 顆水墨粒子再凝聚成柔韌巨鯤
+      //   7.95–9.00s：巨鯤俯衝破浪入水，激起水花與全湖折射漣漪，無縫回歸深淵潛游！
       this.targetOcean = 0;
-      const dur = 2.6;
-      const p = clamp(m.t / dur, 0, 1);
-      m.x += (0.52 - m.x) * (1 - Math.exp(-dt * 2.2)) - yawDelta * 0.0014;
-      m.y += (0.28 - m.y) * (1 - Math.exp(-dt * 2.2));
-      m.depthZ = lerp(m.depthZ, 0.42, 1 - Math.exp(-dt * 2.6));
-      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.22 * (1 - p) });
+      const dur = 9.0;
+      const t = m.t;
+      const p = clamp(t / dur, 0, 1);
+      const prevX = m.x;
+      const prevY = m.y;
+
+      const loopDir = m.loopDir || 1;
+      const cx = (m.loopCx ?? 0.5) - yawDelta * 0.0014;
+      m.loopCx = cx;
+      const cy = m.loopCy ?? 0.315;
+      const rx = m.loopRx ?? 0.205;
+      const ry = m.loopRy ?? 0.105;
+
+      // 圓環結束點 (theta = 2π) 在 (cx + loopDir * rx, cy) 上升弧，順勢延展至上緣 (theta = 2π + 0.18π) 開始俯衝！
+      const endTheta = Math.PI * 2 + Math.PI * 0.18;
+      const diveStartX = cx + loopDir * rx * Math.cos(endTheta);
+      const diveStartY = cy - ry * Math.sin(endTheta);
+      const plungeX = cx - loopDir * 0.04;
+      const finishX = cx - loopDir * 0.18;
+
+      if (t <= 4.20) {
+        // 第一幕：歸返山谷並在天際優雅盤旋一整圈（360°）
+        const cp = clamp(t / 4.20, 0, 1);
+        const theta = (cp + 0.025 * Math.sin(cp * Math.PI * 2)) * endTheta;
+        const orbX = cx + loopDir * rx * Math.cos(theta);
+        const orbY = cy - ry * Math.sin(theta);
+        const entryBlend = smoothstep(0.0, 0.20, cp);
+        m.x = lerp(m.returnStartX ?? orbX, orbX, entryBlend);
+        m.y = lerp(m.returnStartY ?? orbY, orbY, entryBlend);
+        m.depthZ = 0.92 - Math.sin(theta) * 0.16 + Math.cos(theta) * 0.05;
+        m.loopProgress = cp;
+        this._emitPengFeathers(dt, 11);
+      } else if (t <= 7.95) {
+        // 第二～三幕：自圓環上緣優雅俯衝下掠（三次貝茲俯衝弧：大鵬散粒 → 粒子聚合成魚 → 箭指湖面！）
+        const dp = clamp((t - 4.20) / 3.75, 0, 1);
+        const u = dp * dp * (3 - 2 * dp) * 0.30 + dp * 0.70;
+        const omt = 1 - u;
+        const p0x = diveStartX;
+        const p0y = diveStartY;
+        const p1x = diveStartX - loopDir * 0.14;
+        const p1y = diveStartY - 0.02;
+        const p2x = plungeX + loopDir * 0.08;
+        const p2y = 0.48;
+        const p3x = plungeX;
+        const p3y = 0.69;
+
+        m.x = omt * omt * omt * p0x + 3 * omt * omt * u * p1x + 3 * omt * u * u * p2x + u * u * u * p3x;
+        m.y = omt * omt * omt * p0y + 3 * omt * omt * u * p1y + 3 * omt * u * u * p2y + u * u * u * p3y;
+        m.depthZ = lerp(0.96, 1.06, Math.sin(dp * Math.PI * 0.7));
+        m.loopProgress = 1;
+
+        if (dp < 0.38) {
+          this._emitPengFeathers(dt, 14);
+        } else if (dp > 0.65 && Math.random() < dt * 10) {
+          this._spawnInkSplashes(m.x * this.w, m.y * this.h, 1);
+        }
+      } else {
+        // 第四幕：巨鯤破浪俯衝入水 → 激起水花漣漪並順勢於水下優雅拉平！
+        if (!m.returnPlunged) {
+          m.returnPlunged = true;
+          const sx = m.x * this.w;
+          const sy = this.h * 0.70;
+          this.addWaterRipple(sx, sy, 1.95);
+          this.addWaterRipple(sx - loopDir * 30, sy + 10, 1.30);
+          this._spawnInkSplashes(sx, sy - 6, 30);
+          // 同步觸發 GPU 水面倒影折射同心漣漪！
+          this.seaSkimEvent = { x: sx, y: sy, strength: 1.85 };
+        }
+        const wp = clamp((t - 7.95) / 1.05, 0, 1);
+        const easeOut = 1 - (1 - wp) * (1 - wp);
+        m.x = lerp(plungeX, finishX, easeOut);
+        m.y = lerp(0.69, 0.785, Math.sin(wp * Math.PI * 0.5)) + Math.sin(wp * Math.PI) * 0.025;
+        m.depthZ = lerp(1.02, 0.90, easeOut);
+        if (wp < 0.45 && Math.random() < dt * 18) {
+          this._spawnInkSplashes(m.x * this.w, this.h * 0.69, 2);
+        }
+      }
+
+      const dx = (m.x - prevX) / Math.max(0.008, dt);
+      const dy = (m.y - prevY) / Math.max(0.008, dt);
+      m.vx = dx;
+      m.vy = dy;
+      if (Math.abs(dx) > 0.015) {
+        m.dir = dx > 0 ? 1 : -1;
+      }
+      if (Math.hypot(dx * this.w, dy * this.h) > 6) {
+        const targetPitch = Math.atan2(dy * this.h, Math.abs(dx * this.w) + 14);
+        m.pitch += (clamp(targetPitch, -0.48, 0.88) - m.pitch) * (1 - Math.exp(-dt * 7));
+      }
+
+      m.trail.push({ x: m.x * this.w, y: m.y * this.h, alpha: 0.22 * clamp(1 - Math.max(0, t - 4.4) / 1.4, 0, 1) });
       if (m.trail.length > 26) m.trail.shift();
 
       if (p >= 1) {
+        // 無縫承接當前水下座標與游向，完全不瞬移！
         m.phase = 'kun';
         m.t = 0;
-        m.x = 0.24;
-        m.y = 0.79;
+        m.y = 0.785;
         m.depthZ = 0.9;
         m.pitch = 0;
         m.morphParticles = [];
