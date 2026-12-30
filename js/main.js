@@ -32,6 +32,7 @@ const MODE_LIMITS = {
 
 // DOM 元素
 const stageWrap = document.getElementById('stage-wrap');
+const boatStage = document.getElementById('boat-stage');
 const paperGrainEl = document.getElementById('paper-grain');
 const fluidCanvas = document.getElementById('fluid-canvas');
 const atmosphereCanvas = document.getElementById('atmosphere');
@@ -278,6 +279,13 @@ function applyStageFilter() {
   if (stageWrap.style.filter !== combined) {
     stageWrap.style.filter = combined;
   }
+  const seasonOnly = base || 'none';
+  if (boatStage && boatStage.style.filter !== seasonOnly) {
+    boatStage.style.filter = seasonOnly;
+  }
+  if (fluidCanvas && fluidCanvas.style.filter !== seasonOnly) {
+    fluidCanvas.style.filter = seasonOnly;
+  }
 }
 
 function applySeason(seasonId, silent = false) {
@@ -302,6 +310,7 @@ function updateMuteUi(muted) {
 
 // 初始化 360° 雙層高斯潑濺引擎
 const engine = new SplatEngine(stageWrap, {
+  boatContainer: boatStage,
   modelsBase: './assets/models/',
   full360: isFull360,
   onProgress: ({ isPrimary, primaryRatio, readyCount, totalCount }) => {
@@ -819,9 +828,11 @@ function tick(now) {
   if (oceanP > 0.004) {
     const villageOpacity = clamp(1 - (oceanP - 0.12) / 0.68, 0, 1);
     stageWrap.style.opacity = villageOpacity.toFixed(3);
+    if (boatStage) boatStage.style.opacity = villageOpacity.toFixed(3);
     if (stageWrap.style.transform) stageWrap.style.transform = '';
-  } else if (stageWrap.style.opacity) {
-    stageWrap.style.opacity = '';
+  } else {
+    if (stageWrap.style.opacity) stageWrap.style.opacity = '';
+    if (boatStage && boatStage.style.opacity) boatStage.style.opacity = '';
   }
 
   btnReturnShore.classList.toggle('visible', oceanP > 0.35);
@@ -870,7 +881,7 @@ function tick(now) {
         })
       : { yaw, mist: 0, pendingSegment: false };
 
-  // 8. 繪製 WebGL GPU 流體真煙＋水波，再疊加精細水墨筆觸與真 3D 重構山海＋立體鯤鵬
+  // 8. 繪製 WebGL GPU 流體真煙＋水波＋水面倒影即時光學折射，再疊加精細水墨筆觸與真 3D 重構山海＋立體鯤鵬
   if (hasEntered) {
     if (params.get('soundtest') === '1' && !audio._testPulse) {
       audio.injectTestSound(0.82, 300000);
@@ -884,6 +895,7 @@ function tick(now) {
       fluid.addLiquidRipple(seaSkim.x, seaSkim.y, seaSkim.strength);
     }
     const seasonCfg = SEASONS[currentSeasonId] || SEASONS.misty;
+    const horizonY = clamp(0.576 + (renderPitch - elevate * 24) * 0.014, 0.28, 0.80);
     if (oceanP < 0.85) {
       fluid.updateAndRender({
         dt,
@@ -893,6 +905,8 @@ function tick(now) {
         sound: audioState,
         seasonCfg,
         oceanProgress: oceanP,
+        sceneCanvases: oceanP < 0.72 ? engine.getActiveSceneCanvases() : null,
+        horizonY,
       });
     } else if (fluid.gl) {
       fluid.gl.clearColor(0, 0, 0, 0);

@@ -48,10 +48,26 @@ uniform float uPointerEnergy;
 // 最多 6 組點擊／聲波激發的物理液態水波（x, y, age, strength）
 uniform vec4 uRipples[6];
 
+// 即時場景畫布貼圖（用於水線以下景物倒影的真實液態光學折射波紋！）
+uniform sampler2D uSceneA;
+uniform sampler2D uSceneB;
+uniform float uSceneMix;
+uniform float uHasScene;
+uniform float uHorizonY;
+
 mat2 rot2(float a) {
   float c = cos(a);
   float s = sin(a);
   return mat2(c, -s, s, c);
+}
+
+vec3 sampleScene(vec2 uv) {
+  vec3 cA = texture2D(uSceneA, uv).rgb;
+  if (uSceneMix > 0.005) {
+    vec3 cB = texture2D(uSceneB, uv).rgb;
+    return mix(cA, cB, uSceneMix);
+  }
+  return cA;
 }
 
 float hash21(vec2 p) {
@@ -139,12 +155,12 @@ void main() {
   float alpha = 0.0;
 
   // ==========================================================
-  // A. 透視 3D 液態水波紋理（水鄉模式活躍；進入真 3D 重構山海世界後柔順淡出交棒）
+  // A. 透視 3D 液態水波紋理 ＋ 真實水面倒影光學折射（屋宇、石橋、山巒倒影隨水波與漣漪即時晃動！）
   // ==========================================================
   float oceanP = clamp(uOcean, 0.0, 1.0);
   float villageVis = 1.0 - smoothstep(0.10, 0.72, oceanP);
-  float horizonY = 0.545;
-  float waterMask = smoothstep(horizonY - 0.012, horizonY + 0.09, suv.y) * villageVis;
+  float horizonY = clamp(uHorizonY, 0.28, 0.80);
+  float waterMask = smoothstep(horizonY - 0.010, horizonY + 0.085, suv.y) * villageVis;
 
   if (waterMask > 0.002) {
     float wy = max(0.015, suv.y - (horizonY - 0.02));
@@ -161,6 +177,7 @@ void main() {
 
     float ripGradX = 0.0;
     float ripGradY = 0.0;
+    float ripActivity = 0.0;
     for (int i = 0; i < 6; i++) {
       vec4 rp = uRipples[i];
       if (rp.w > 0.01) {
@@ -176,6 +193,7 @@ void main() {
         vec2 dir = dv / max(0.002, dist);
         ripGradX += dir.x * waveSlope * 1.55;
         ripGradY += dir.y * waveSlope * 1.55;
+        ripActivity += ringEnv;
       }
     }
 
@@ -197,11 +215,64 @@ void main() {
     float lightAlpha = (crestLight * 0.22 + sparkle * 0.22) * activeVis * (0.50 + nearWeight * 0.50);
     float inkAlpha = troughInk * 0.20 * activeVis * (0.45 + nearWeight * 0.55);
 
-    float rawSum = lightAlpha + inkAlpha;
-    float wTotalA = clamp(rawSum, 0.0, isPortrait ? 0.36 : 0.48);
-    float normScale = rawSum > wTotalA && rawSum > 0.0001 ? (wTotalA / rawSum) : 1.0;
-    wPremul = (lightCol * lightAlpha + inkCol * inkAlpha) * normScale;
-    alpha = wTotalA;
+    // 真實景物倒影折射：將水線以下的屋宇、古橋、桃樹與遠山倒影依水波法線與透視水平碎波即時蕩漾！
+    float refractMask = smoothstep(horizonY + 0.004, horizonY + 0.075, suv.y) * villageVis;
+    float refractDrive = clamp(sndEnergy * 1.15 + ripActivity * 1.50 + uWindSpeed * 0.25, 0.0, 1.85);
+    float refractBlend = smoothstep(0.02, 0.28, refractDrive) * refractMask;
+
+    if (uHasScene > 0.5 && refractBlend > 0.005) {
+      // 近景透視放大但設柔飽和上限，避免高音量聲擾時前景倒影折疊成不自然的旋渦
+      float depthScale = 0.38 + nearWeight * 0.62;
+      float amp = clamp(refractDrive * 0.72, 0.16, 1.05);
+      float gxSoft = gx / (1.0 + abs(gx) * 0.75);
+      float gzSoft = gz / (1.0 + abs(gz) * 0.75);
+      float rxSoft = ripGradX / (1.0 + abs(ripGradX) * 0.65);
+      float rySoft = ripGradY / (1.0 + abs(ripGradY) * 0.65);
+
+      // 真實湖面透視壓縮下的水平細微波紋（橫向輕曳、縱向微顫），讓屋簷、白牆、石橋倒影維持辨識度且粼粼生動
+      float waveBand1 = sin(wp.y * 8.6 + wp.x * 1.35 - tw * 2.55 + h0 * 1.8);
+      float waveBand2 = sin(wp.y * 16.5 - wp.x * 2.10 + tw * 3.20 - h0 * 1.4);
+      float fineRipX = (waveBand1 * 0.62 + waveBand2 * 0.38) * clamp(sndEnergy * 0.92 + 0.15, 0.0, 1.25);
+      float fineRipY = cos(wp.y * 11.2 + wp.x * 0.95 - tw * 2.15 + h0 * 1.2) * clamp(sndEnergy * 0.80 + 0.10, 0.0, 1.10);
+
+      float rawDx = (gxSoft * 0.0068 + fineRipX * 0.0064 + rxSoft * 0.0072) * depthScale * amp;
+      float rawDy = (gzSoft * 0.0036 + fineRipY * 0.0026 + rySoft * 0.0046) * depthScale * amp;
+      float dxRef = clamp(rawDx, -0.024, 0.024);
+      float dyRef = clamp(rawDy, -0.011, 0.011);
+
+      float minRefY = min(0.992, horizonY + 0.008);
+      vec2 refUv1 = vec2(
+        clamp(suv.x + dxRef, 0.002, 0.998),
+        clamp(suv.y + dyRef, minRefY, 0.998)
+      );
+      // 第二組微偏水平碎波採樣，呈現水墨倒影微微暈散晃動的質感
+      float shimmerX = waveBand2 * 0.0028 * amp * depthScale;
+      vec2 refUv2 = vec2(
+        clamp(suv.x + dxRef * 0.55 + shimmerX, 0.002, 0.998),
+        clamp(suv.y + dyRef * 0.45, minRefY, 0.998)
+      );
+      vec3 refCol = mix(sampleScene(refUv1), sampleScene(refUv2), 0.32);
+
+      // 將水面波脊天光與波谷墨影直接融於折射後的真實倒影之上
+      vec3 waterLit = refCol;
+      waterLit = mix(waterLit, lightCol, clamp(lightAlpha * 1.05, 0.0, 0.36));
+      waterLit = mix(waterLit, inkCol, clamp(inkAlpha * 0.95, 0.0, 0.28));
+
+      // 在岸線柔化過渡區平滑混入折射倒影，同時保留純表層微瀾高光
+      float surfSum = lightAlpha + inkAlpha;
+      float surfA = clamp(surfSum, 0.0, isPortrait ? 0.36 : 0.48);
+      float surfNorm = surfSum > surfA && surfSum > 0.0001 ? (surfA / surfSum) : 1.0;
+      vec3 surfPremul = (lightCol * lightAlpha + inkCol * inkAlpha) * surfNorm;
+
+      alpha = mix(surfA, 1.0, refractBlend);
+      wPremul = mix(surfPremul, waterLit, refractBlend);
+    } else {
+      float rawSum = lightAlpha + inkAlpha;
+      float wTotalA = clamp(rawSum, 0.0, isPortrait ? 0.36 : 0.48);
+      float normScale = rawSum > wTotalA && rawSum > 0.0001 ? (wTotalA / rawSum) : 1.0;
+      wPremul = (lightCol * lightAlpha + inkCol * inkAlpha) * normScale;
+      alpha = wTotalA;
+    }
   }
 
   // ==========================================================
@@ -464,10 +535,40 @@ export class InkFluidShader {
       'uPointerVel',
       'uPointerEnergy',
       'uRipples',
+      'uSceneA',
+      'uSceneB',
+      'uSceneMix',
+      'uHasScene',
+      'uHorizonY',
     ];
     for (const n of names) {
       this.uniforms[n] = gl.getUniformLocation(prog, n);
     }
+
+    const createSceneTex = () => {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        1,
+        1,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        new Uint8Array([0, 0, 0, 0])
+      );
+      return tex;
+    };
+    this.sceneTexA = createSceneTex();
+    this.sceneTexB = createSceneTex();
+    gl.uniform1i(this.uniforms.uSceneA, 0);
+    gl.uniform1i(this.uniforms.uSceneB, 1);
 
     gl.disable(gl.DEPTH_TEST);
     gl.clearColor(0, 0, 0, 0);
@@ -477,8 +578,8 @@ export class InkFluidShader {
 
   resize() {
     if (!this.gl || this.gl.isContextLost()) return;
-    // 柔霧與水波光影以 0.42–0.78 比例渲染再由瀏覽器硬體雙線性放大，更柔美且極致流暢
-    const scale = this.isSoftware ? 0.36 : this.isMobile ? 0.58 : 0.72;
+    // 柔霧與水面倒影折射以 0.42–0.82 比例渲染，兼顧倒影清晰度與一般電腦／手機流暢度
+    const scale = this.isSoftware ? 0.42 : this.isMobile ? 0.60 : 0.80;
     const cssW = this.canvas.clientWidth || window.innerWidth;
     const cssH = this.canvas.clientHeight || window.innerHeight;
     const w = Math.max(160, Math.round(cssW * scale));
@@ -512,7 +613,17 @@ export class InkFluidShader {
     slot.strength = clamp(strength, 0.25, 1.8);
   }
 
-  updateAndRender({ dt, yaw, seamMist = 0, pendingSegment = false, sound = null, seasonCfg = null, oceanProgress = 0 }) {
+  updateAndRender({
+    dt,
+    yaw,
+    seamMist = 0,
+    pendingSegment = false,
+    sound = null,
+    seasonCfg = null,
+    oceanProgress = 0,
+    sceneCanvases = null,
+    horizonY = 0.555,
+  }) {
     const snd = sound || { level: 0, bass: 0, mid: 0, high: 0, peak: 0, micPeak: 0 };
     this.time += dt;
 
@@ -605,12 +716,14 @@ export class InkFluidShader {
 
     // 更新液態水波環壽命與 360° 視差
     const ripFlat = new Float32Array(24);
+    let maxRippleStr = 0;
     for (let i = 0; i < 6; i++) {
       const rp = this.ripples[i];
       if (rp.strength > 0.005) {
         rp.age += dt;
         rp.x -= yawDelta * 0.003;
         if (rp.age > 3.6) rp.strength = 0;
+        else if (rp.strength > maxRippleStr) maxRippleStr = rp.strength;
       }
       ripFlat[i * 4 + 0] = rp.x;
       ripFlat[i * 4 + 1] = rp.y;
@@ -625,6 +738,35 @@ export class InkFluidShader {
     gl.useProgram(this.program);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
+    // 僅於有聲擾、山風或擴散波環時上傳即時場景貼圖，供水面倒影光學折射（靜止無聲時零拷貝開銷！）
+    const refractNeed =
+      (snd.level || 0) * 1.35 + this.acousticGust * 0.42 + maxRippleStr * 1.2 + this.windSpeed * 0.25;
+    let hasScene = 0;
+    let sceneMix = 0;
+    if (oceanProgress < 0.72 && refractNeed > 0.015 && sceneCanvases && sceneCanvases.canvasA) {
+      try {
+        const cA = sceneCanvases.canvasA;
+        if (cA.width > 0 && cA.height > 0) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, this.sceneTexA);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cA);
+          hasScene = 1;
+          if (sceneCanvases.canvasB && sceneCanvases.mixWeight > 0.005) {
+            const cB = sceneCanvases.canvasB;
+            if (cB.width > 0 && cB.height > 0) {
+              gl.activeTexture(gl.TEXTURE1);
+              gl.bindTexture(gl.TEXTURE_2D, this.sceneTexB);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cB);
+              sceneMix = clamp(sceneCanvases.mixWeight, 0, 1);
+            }
+          }
+        }
+      } catch {
+        hasScene = 0;
+        sceneMix = 0;
+      }
+    }
+
     gl.uniform2f(u.uRes, this.canvas.width, this.canvas.height);
     gl.uniform1f(u.uTime, this.time);
     gl.uniform1f(u.uSmokeClock, this.smokeClock);
@@ -632,6 +774,9 @@ export class InkFluidShader {
     gl.uniform1f(u.uSeamMist, this.smoothedSeamMist);
     gl.uniform1f(u.uAmbientMist, seasonCfg ? seasonCfg.ambientMist * 1.45 : 0.34);
     gl.uniform1f(u.uOcean, clamp(oceanProgress, 0, 1));
+    gl.uniform1f(u.uHasScene, hasScene);
+    gl.uniform1f(u.uSceneMix, sceneMix);
+    gl.uniform1f(u.uHorizonY, clamp(horizonY, 0.28, 0.80));
 
     gl.uniform3fv(u.uMistColor, this.mistColor);
     gl.uniform3fv(u.uInkColor, this.inkColor);

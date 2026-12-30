@@ -109,14 +109,26 @@ body {
   background: rgba(252, 250, 245, 0.96);
 }
 
-/* WebGL GPU 真煙與液態水波流體層 */
+/* WebGL GPU 水面倒影折射、液態水波與真煙流體層 */
 #fluid-canvas {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
+  z-index: 3;
+  transition: filter 1.6s var(--ease-ink);
+}
+
+/* 獨立 3D 實體漁船層（位於水面折射層之上、大氣層之下） */
+#boat-stage {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
   z-index: 4;
+  transition: filter 1.6s var(--ease-ink);
 }
 
 /* 水墨大氣與互動覆蓋層 */

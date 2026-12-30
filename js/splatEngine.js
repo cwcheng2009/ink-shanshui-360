@@ -46,6 +46,7 @@ const REAL_BOAT_SPECS = [
 export class SplatEngine {
   constructor(container, options = {}) {
     this.container = container;
+    this.boatContainer = options.boatContainer || container;
     this.modelsBase = options.modelsBase || './assets/models/';
     this.isFull360 = options.full360 !== false;
     this.sceneData = null;
@@ -426,7 +427,7 @@ export class SplatEngine {
     boatRenderer.domElement.style.pointerEvents = 'none';
     boatRenderer.domElement.style.visibility = 'hidden';
     boatRenderer.domElement.style.opacity = '1';
-    this.container.appendChild(boatRenderer.domElement);
+    this.boatContainer.appendChild(boatRenderer.domElement);
 
     const boatWorld = new THREE.Scene();
     const boatSpark = new SparkRenderer({ renderer: boatRenderer });
@@ -1084,6 +1085,27 @@ export class SplatEngine {
       out.push({ segment: v.segment, weight: v.weight, camera: layer.camera });
     }
     return out;
+  }
+
+  /**
+   * 取得目前畫面中可見的高斯潑濺畫布（供流體層即時採樣並依水波法線光學折射倒影）。
+   */
+  getActiveSceneCanvases() {
+    if (!this.layers.length) return null;
+    const l0 = this.layers[0];
+    const l1 = this.layers[1];
+    const vis0 = l0 && l0.renderer.domElement.style.visibility !== 'hidden' && l0.renderer.domElement.width > 0;
+    const vis1 = l1 && l1.renderer.domElement.style.visibility !== 'hidden' && l1.renderer.domElement.width > 0;
+    if (vis0 && vis1) {
+      const w1 = parseFloat(l1.renderer.domElement.style.opacity);
+      const mixWeight = Number.isFinite(w1) ? Math.min(1, Math.max(0, w1)) : 0;
+      if (mixWeight >= 0.995) return { canvasA: l1.renderer.domElement, canvasB: null, mixWeight: 0 };
+      if (mixWeight <= 0.005) return { canvasA: l0.renderer.domElement, canvasB: null, mixWeight: 0 };
+      return { canvasA: l0.renderer.domElement, canvasB: l1.renderer.domElement, mixWeight };
+    }
+    if (vis0) return { canvasA: l0.renderer.domElement, canvasB: null, mixWeight: 0 };
+    if (vis1) return { canvasA: l1.renderer.domElement, canvasB: null, mixWeight: 0 };
+    return null;
   }
 
   getActiveSegmentInfo() {

@@ -27,8 +27,11 @@
   <!-- 3D 高斯潑濺雙層渲染容器 -->
   <main id="stage-wrap" aria-label="360 度水墨山水場景"></main>
 
-  <!-- WebGL GPU 流體層：雙層 Domain-Warped 捲動真煙 ＋ 3D 透視立體液態水波 -->
+  <!-- WebGL GPU 流體層：水面倒影即時光學折射＋立體液態水波＋如煙遇風真煙 -->
   <canvas id="fluid-canvas" aria-hidden="true"></canvas>
+
+  <!-- 獨立真實 3D 場景漁船容器（置於水面折射層之上，行舟破浪永不被倒影折射遮蓋） -->
+  <div id="boat-stage" aria-hidden="true"></div>
 
   <!-- 精細水墨筆觸層：3D 鎖定飛瀑、搖櫓烏篷舟水波、四時微粒與聲動浮粒 -->
   <canvas id="atmosphere" aria-hidden="true"></canvas>
