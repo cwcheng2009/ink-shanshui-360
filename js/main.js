@@ -179,8 +179,19 @@ function limitCamera() {
 function showToast(msg, durationMs = 3000) {
   toastEl.textContent = msg;
   toastEl.classList.add('show');
+  document.body.classList.add('toast-open');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), durationMs);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove('show');
+    document.body.classList.remove('toast-open');
+  }, durationMs);
+}
+
+function setSeasonPopoverOpen(open) {
+  const isOpen = Boolean(open);
+  seasonPopover.classList.toggle('open', isOpen);
+  document.body.classList.toggle('season-open', isOpen);
+  btnSeason.setAttribute('aria-expanded', String(isOpen));
 }
 
 function dismissHint() {
@@ -278,8 +289,7 @@ function applySeason(seasonId, silent = false) {
   seasonBtnLabel.textContent = cfg.name;
   brandSeason.textContent = cfg.name;
   seasonOpts.forEach((btn) => btn.classList.toggle('active', btn.dataset.season === seasonId));
-  seasonPopover.classList.remove('open');
-  btnSeason.setAttribute('aria-expanded', 'false');
+  setSeasonPopoverOpen(false);
   if (!silent) showToast(`${cfg.name}・${cfg.poetic}`);
 }
 
@@ -378,8 +388,7 @@ gestureLayer.addEventListener('pointerdown', (e) => {
     tapCandidate = null;
   }
 
-  seasonPopover.classList.remove('open');
-  btnSeason.setAttribute('aria-expanded', 'false');
+  setSeasonPopoverOpen(false);
 });
 
 gestureLayer.addEventListener('pointermove', (e) => {
@@ -612,7 +621,7 @@ function toggleHudVisibility() {
   hudHidden = !hudHidden;
   document.body.classList.toggle('hud-hidden', hudHidden);
   hudToggleLabel.textContent = hudHidden ? '顯欄' : '隱欄';
-  seasonPopover.classList.remove('open');
+  setSeasonPopoverOpen(false);
 }
 
 btnHudToggle.addEventListener('click', toggleHudVisibility);
@@ -621,8 +630,7 @@ btnFreewalk.addEventListener('click', () => setFreeWalk(!freeWalk));
 
 btnSeason.addEventListener('click', (e) => {
   e.stopPropagation();
-  const isOpen = seasonPopover.classList.toggle('open');
-  btnSeason.setAttribute('aria-expanded', String(isOpen));
+  setSeasonPopoverOpen(!seasonPopover.classList.contains('open'));
 });
 
 seasonOpts.forEach((btn) => {
