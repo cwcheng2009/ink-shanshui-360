@@ -293,7 +293,9 @@ const INK_BIRD_FRAG = /* glsl */ `
   uniform float uHasMap;
   uniform vec3 uBaseColor;
   uniform float uOpacity;
-  uniform float uMaterialize; // 0 = 尚未凝實, 0..1 = 由胸心向雙翼與鳳尾有機凝結成羽！
+  uniform float uMaterialize; // 0 = 尚未凝實, 0..1 = 整體柔和墨韻由胸廓向雙翼與鳳尾有機凝結成實羽（絕不硬切空心圓柱！）
+  uniform vec2 uMatRange;     // (start, end) 該部位於 uMaterialize 區間內的平滑顯影窗口
+  uniform float uFeatherGrad; // 0 = 實體軀幹整體柔現（杜絕管狀切片）, 1 = 扁平飛羽／尾羽沿羽根至羽梢柔順顯影
   uniform vec3 uMistColor;
   uniform float uOcean;
 
@@ -324,16 +326,27 @@ const INK_BIRD_FRAG = /* glsl */ `
     vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(uBaseColor, 1.0);
     if (tex.a < 0.06) discard;
 
-    // 粒子凝實波前：僅在粒子已凝聚出完整大鵬形體後，由胸心一路向翼尖與鳳尾凝成實羽！
+    // 柔和整體水墨顯影（嚴禁對 3D 軀幹／頸部管狀網格做 discard 硬切，徹底杜絕「空心圓柱切成數段」現象！）
     float matMask = 1.0;
     float matGlow = 0.0;
     if (uMaterialize < 0.995) {
-      float n = vnoise(vUv * 18.0) * 0.65 + vnoise(vUv * 38.0) * 0.35;
-      float field = vRigDist * 0.72 + n * 0.34;
-      float cut = uMaterialize * 1.18;
-      if (field > cut + 0.05) discard;
-      matMask = 1.0 - smoothstep(cut - 0.09, cut + 0.05, field);
-      matGlow = smoothstep(cut - 0.16, cut, field) * (1.0 - smoothstep(0.90, 1.0, uMaterialize));
+      float layerP = clamp(
+        (uMaterialize - uMatRange.x) / max(0.05, uMatRange.y - uMatRange.x),
+        0.0,
+        1.0
+      );
+      float smoothLayer = layerP * layerP * (3.0 - 2.0 * layerP);
+      if (uFeatherGrad > 0.5) {
+        // 扁平初級飛羽與鳳尾：由羽根向羽梢柔和漸現（純透明度漸層，不切破洞）
+        float n = vnoise(vUv * 12.0) * 0.16;
+        float tipP = clamp((layerP * 1.28) - (vRigDist * 0.36 + n), 0.0, 1.0);
+        matMask = smoothstep(0.0, 0.55, tipP);
+      } else {
+        // 軀幹、彎頸、鷹首與內翼覆羽：以完整飽滿雕塑輪廓整體水墨漸凝，絕不切開露出中空內壁！
+        matMask = smoothLayer;
+      }
+      if (matMask < 0.008) discard;
+      matGlow = sin(smoothLayer * 3.14159) * (1.0 - smoothstep(0.88, 1.0, uMaterialize));
     }
 
     vec3 N = normalize(gl_FrontFacing ? vNormalW : -vNormalW);
@@ -355,10 +368,10 @@ const INK_BIRD_FRAG = /* glsl */ `
     col = mix(col, col * 0.72 + bounce * 0.34, under * 0.28);
     col += mix(uMistColor, vec3(0.98, 0.93, 0.92), 0.32) * fres * 0.22;
 
-    // 凝實邊緣泛出極細雅的桃金墨光（與匯入的粒子自然銜接！）
+    // 凝實過渡時泛出極細雅的宣白桃金光韻（與匯入的粒子自然融合！）
     if (matGlow > 0.01) {
-      vec3 sparkCol = mix(vec3(0.95, 0.76, 0.80), vec3(0.98, 0.93, 0.82), 0.45);
-      col = mix(col, sparkCol, matGlow * 0.58);
+      vec3 sparkCol = mix(vec3(0.95, 0.78, 0.82), vec3(0.98, 0.94, 0.85), 0.48);
+      col = mix(col, sparkCol, matGlow * (0.24 + fres * 0.34));
     }
 
     // 飛向極遠外海時自然融入淡雅海天遠色
@@ -542,7 +555,17 @@ export class PengRig3D {
     this.covertTex = createWingCovertTexture();
     this.bodyTex = createBodyPlumageTexture();
 
-    const makeMat = (tex, baseHex, flutter = 0.0, doubleSided = false, depthWriteOverride = null) => {
+    const makeMat = (
+      tex,
+      baseHex,
+      flutter = 0.0,
+      doubleSided = false,
+      depthWriteOverride = null,
+      matStart = 0.0,
+      matEnd = 0.55,
+      featherGrad = 0.0
+    ) => {
+      const baseDepthWrite = depthWriteOverride !== null ? depthWriteOverride : !doubleSided;
       const m = new THREE.ShaderMaterial({
         uniforms: {
           uMap: { value: tex },
@@ -550,6 +573,8 @@ export class PengRig3D {
           uBaseColor: { value: new THREE.Color(baseHex) },
           uOpacity: { value: 1.0 },
           uMaterialize: { value: 1.0 },
+          uMatRange: { value: new THREE.Vector2(matStart, matEnd) },
+          uFeatherGrad: { value: featherGrad },
           uRigOrigin: { value: new THREE.Vector3(0, 0, 0) },
           uMistColor: { value: new THREE.Color(0.925, 0.933, 0.929) },
           uOcean: { value: 0.0 },
@@ -559,19 +584,21 @@ export class PengRig3D {
         vertexShader: INK_BIRD_VERT,
         fragmentShader: INK_BIRD_FRAG,
         transparent: true,
-        depthWrite: depthWriteOverride !== null ? depthWriteOverride : !doubleSided,
+        depthWrite: baseDepthWrite,
         side: doubleSided ? THREE.DoubleSide : THREE.FrontSide,
       });
+      m.userData.baseDepthWrite = baseDepthWrite;
       this.materials.push(m);
       return m;
     };
 
-    const bodyMat = makeMat(this.bodyTex, 0x262a2e, 0.0, false, true);
-    const beakMat = makeMat(null, 0x1a1d20, 0.0, false, true);
-    const covertMat = makeMat(this.covertTex, 0x22262a, 0.0, true, true);
-    const secondaryMat = makeMat(this.secondaryTex, 0xffffff, 0.032, true, true);
-    const primaryMat = makeMat(this.primaryTex, 0xffffff, 0.055, true, false);
-    const tailMat = makeMat(this.tailTex, 0xffffff, 0.14, true, false);
+    // 依結構由核心向羽尖分層整體漸凝（軀幹與覆羽皆採完整輪廓淡入、絕不做管壁切片！）
+    const bodyMat = makeMat(this.bodyTex, 0x262a2e, 0.0, false, true, 0.0, 0.52, 0.0);
+    const beakMat = makeMat(null, 0x1a1d20, 0.0, false, true, 0.0, 0.48, 0.0);
+    const covertMat = makeMat(this.covertTex, 0x22262a, 0.0, true, true, 0.10, 0.68, 0.0);
+    const secondaryMat = makeMat(this.secondaryTex, 0xffffff, 0.032, true, true, 0.18, 0.78, 0.0);
+    const primaryMat = makeMat(this.primaryTex, 0xffffff, 0.055, true, false, 0.24, 0.96, 1.0);
+    const tailMat = makeMat(this.tailTex, 0xffffff, 0.14, true, false, 0.28, 0.98, 1.0);
 
     // 1. 軀幹＋昂揚彎頸＋鷹首眼喙＋收束鷹爪＋3 條飄逸水墨桃紅冠羽
     this.bodyRoot = new THREE.Group();
@@ -968,8 +995,10 @@ export class PengRig3D {
       this.group.quaternion.slerp(targetQuat, 1 - Math.exp(-dt * 7.5));
     }
 
-    // 4. 更新全部羽毛與軀幹材質著色器參數
+    // 4. 更新全部羽毛與軀幹材質著色器參數（半透明水墨漸凝階段暫停 depthWrite，避免自遮擋破面）
+    const allowSolidDepth = materialize > 0.62 && opacity > 0.70;
     for (const mat of this.materials) {
+      mat.depthWrite = Boolean(mat.userData.baseDepthWrite && allowSolidDepth);
       mat.uniforms.uTime.value = time;
       mat.uniforms.uOpacity.value = opacity;
       mat.uniforms.uMaterialize.value = materialize;

@@ -1,7 +1,7 @@
 // 真 3D 體積雕塑巨鯤、真 3D 多關節骨架大鵬與一體成形水墨海灣全景引擎
 import * as THREE from 'three';
-import { OceanWorld3D } from './oceanWorld3D.js';
-import { PengRig3D } from './pengRig3D.js';
+import { OceanWorld3D } from './oceanWorld3D.js?v=20261230b';
+import { PengRig3D } from './pengRig3D.js?v=20261230b';
 
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -527,6 +527,7 @@ export class KunPeng3D {
     this.kunSmoothedFwd = new THREE.Vector3(1, 0, 0);
     this.kunQuat = new THREE.Quaternion();
     this.kunQuatInit = false;
+    this._returnKunInited = false;
     this.soarStartPos = new THREE.Vector3(0, 1.1, -0.4);
     this._tmpVel = new THREE.Vector3();
     this._tmpFwd = new THREE.Vector3();
@@ -1348,8 +1349,12 @@ export class KunPeng3D {
     if (phase === 'soar_out' && this.lastPhase !== 'soar_out') {
       this.soarStartPos.copy(this.pengPos);
     }
+    if (phase === 'return_shore' && this.lastPhase !== 'return_shore') {
+      this._returnKunInited = false;
+    }
     if (phase === 'kun') {
       this.morphActive = false;
+      this._returnKunInited = false;
       this.oceanEntryYaw = null;
       this.departureBlend = 1.0;
       this._resetWingtipTrails();
@@ -1360,6 +1365,8 @@ export class KunPeng3D {
     this.lastPhase = phase;
 
     const oceanSmooth = oceanProgress * oceanProgress * (3 - 2 * oceanProgress);
+    // 手機直屏 (aspect < 0.85) 自動依畫幅寬度等比例優雅縮放，確保大鵬展翼、360° 繞飛、粒子散聚與巨鯤俯衝入水 100% 完整落於手機畫面內！
+    const portraitScale = this.camera.aspect < 0.85 ? clamp(this.camera.aspect / 0.80, 0.58, 1.0) : 1.0;
 
     // === 1. 大鵬 3D 飛行、空中緩繞凝形與歸航盤旋俯衝消融 ===
     const showPeng =
@@ -1505,14 +1512,15 @@ export class KunPeng3D {
         this.pengVel.set(this.lateralSpeed * 0.62, instVy * 2.2, -this.forwardSpeed);
       }
 
+      const pengPortrait = lerp(portraitScale, Math.max(portraitScale, 0.82), oceanSmooth);
       const rigScale =
-        phase === 'morph'
+        (phase === 'morph'
           ? lerp(0.86, 0.98, smoothstep(0.45, 0.92, morphP))
           : phase === 'return_shore'
             ? lerp(0.96, 0.84, smoothstep(0.0, 1.2, m.t)) * lerp(1.0, 0.94, smoothstep(4.2, 5.7, m.t))
             : phase === 'soar_out'
               ? lerp(0.98, 1.02, clamp(m.t / 1.2, 0, 1))
-              : 1.02;
+              : 1.02) * pengPortrait;
       this.pengRig.group.scale.setScalar(rigScale);
       this.pengWorldPos.copy(this.pengPos);
 
@@ -1599,9 +1607,10 @@ export class KunPeng3D {
         phase === 'breach' ||
         (phase === 'morph' && m.t < 2.95) ||
         (phase === 'return_shore' && m.t >= 6.45));
-    // 歸航俯衝後半段 (m.t >= 5.20) 先在背景追蹤巨鯤姿態，確保 2,800 顆粒子無縫對齊並鎖定至俯衝魚形！
-    const updateKunPose = this.kunGroup && (showKun || (phase === 'return_shore' && m.t >= 5.20));
+    // 歸航俯衝一起步 (m.t >= 4.20) 即同步追蹤巨鯤姿態並以布林旗標確保單次安全初始化（絕不受手機掉幀漏觸發！）
+    const updateKunPose = this.kunGroup && (showKun || (phase === 'return_shore' && m.t >= 4.20));
 
+    let currentKunScale = 0.76 * Math.max(portraitScale, 0.74);
     if (this.kunGroup) {
       this.kunGroup.visible = Boolean(showKun);
       if (updateKunPose) {
@@ -1622,7 +1631,9 @@ export class KunPeng3D {
           wp = this._screenToWorld(m.x, m.y, wZ);
         }
 
-        const justInitReturnKun = phase === 'return_shore' && m.t >= 5.20 && m.t < 5.32;
+        const justInitReturnKun = phase === 'return_shore' && !this._returnKunInited;
+        if (justInitReturnKun) this._returnKunInited = true;
+
         const follow = 1 - Math.exp(-dt * (phase === 'kun' ? 8.5 : 10.5));
         if (!this.kunQuatInit || justInitReturnKun) {
           this.pose.x = wp.x;
@@ -1708,7 +1719,6 @@ export class KunPeng3D {
             : isReturnPlunge
               ? smoothstep(7.80, 8.45, m.t) * 0.82
               : 0.0;
-        const isAirborne = submergedAmt < 0.4;
         const kunDissolve =
           phase === 'morph'
             ? smoothstep(0.04, 0.44, morphP)
@@ -1728,14 +1738,16 @@ export class KunPeng3D {
               ? lerp(1.0, 0.68, smoothstep(7.85, 8.85, m.t))
               : 1.0;
         const kunAlpha = baseOpacity * morphFade;
+        const kunPortrait = phase === 'kun' ? Math.max(portraitScale, 0.74) : portraitScale;
         const kunScale =
-          phase === 'kun'
+          (phase === 'kun'
             ? 0.76
             : phase === 'morph'
               ? lerp(0.98, 0.90, smoothstep(0.0, 0.42, morphP))
               : isReturnPlunge
                 ? lerp(0.94, 0.76, smoothstep(7.85, 8.95, m.t))
-                : 0.98;
+                : 0.98) * kunPortrait;
+        currentKunScale = kunScale;
 
         this.kunGroup.position.set(this.pose.x, this.pose.y, this.pose.z);
         this.kunGroup.scale.setScalar(kunScale);
@@ -1823,7 +1835,7 @@ export class KunPeng3D {
             lerp(this.pengPos.y, this.pose.y, posBlend),
             lerp(this.pengPos.z, this.pose.z, posBlend)
           );
-          const morphScale = lerp(this.pengRig.group.scale.x || 0.88, 0.94, posBlend);
+          const morphScale = lerp(this.pengRig.group.scale.x || 0.88 * portraitScale, currentKunScale, posBlend);
           this.morphPoints.scale.setScalar(morphScale);
           if (this.kunGroup) {
             this.morphPoints.quaternion.copy(this.pengRig.group.quaternion).slerp(this.kunGroup.quaternion, posBlend);
@@ -1859,7 +1871,7 @@ export class KunPeng3D {
             lerp(this.pose.y, this.pengPos.y, posBlend),
             lerp(this.pose.z, this.pengPos.z, posBlend)
           );
-          const morphScale = lerp(0.95, this.pengRig.group.scale.x || 0.95, posBlend);
+          const morphScale = lerp(0.95 * portraitScale, this.pengRig.group.scale.x || 0.95 * portraitScale, posBlend);
           this.morphPoints.scale.setScalar(morphScale);
           if (this.kunGroup) {
             this.morphPoints.quaternion.copy(this.kunGroup.quaternion).slerp(this.pengRig.group.quaternion, posBlend);

@@ -78,6 +78,7 @@ export class SplatEngine {
     this.gpuFloatSupported = true;
     this._modifiersAttached = false;
     this._floatClock = 0;
+    this._floatEnv = { lvl: 0, bass: 0, high: 0 };
     this._lastFloatGenTimestamp = 0;
     this._lastRenderMs = 16;
 
@@ -847,7 +848,36 @@ export class SplatEngine {
       this.closeupAmt = targetCloseup;
     }
 
-    const soundDrive = Math.min(1.85, (snd.level || 0) * 1.45 + (snd.bass || 0) * 0.95 + (snd.high || 0) * 0.65);
+    // 非對稱聲擾包絡：音量驟起時高速彈射脫離（attack=24/s），音量回落時緩速柔和凝聚歸位（release=0.52..1.02/s）
+    const envActive =
+      this.gpuFloatSupported &&
+      (this.particleFloatAmt > 0.001 || prevFloatAmt > 0.001 || this.mtnEdgeAmt > 0.001 || prevMtnEdgeAmt > 0.001);
+    const peakKick = (snd.peak || 0) * 0.48;
+    const tgtLvl = envActive ? Math.min(1.45, (snd.level || 0) + peakKick) : 0;
+    const tgtBass = envActive ? Math.min(1.45, (snd.bass || 0) + peakKick * 0.85) : 0;
+    const tgtHigh = envActive ? Math.min(1.45, (snd.high || 0) + peakKick * 0.72) : 0;
+
+    const stepEnv = (cur, tgt) => {
+      if (tgt > cur) {
+        return cur + (tgt - cur) * (1 - Math.exp(-dt * 24.0));
+      }
+      // 越接近靜止回聚越輕緩，營造如墨塵徐徐凝合之韻味
+      const slowRate = 0.52 + Math.min(1, cur) * 0.52;
+      const next = cur + (tgt - cur) * (1 - Math.exp(-dt * slowRate));
+      return next < 0.002 && tgt < 0.002 ? 0 : next;
+    };
+    const prevEnvLvl = this._floatEnv.lvl;
+    this._floatEnv.lvl = stepEnv(this._floatEnv.lvl, tgtLvl);
+    this._floatEnv.bass = stepEnv(this._floatEnv.bass, tgtBass);
+    this._floatEnv.high = stepEnv(this._floatEnv.high, tgtHigh);
+    const isDetaching = tgtLvl > prevEnvLvl + 0.014;
+
+    const rawSoundDrive = Math.min(1.85, (snd.level || 0) * 1.45 + (snd.bass || 0) * 0.95 + (snd.high || 0) * 0.65);
+    const envSoundDrive = Math.min(
+      1.85,
+      this._floatEnv.lvl * 1.45 + this._floatEnv.bass * 0.95 + this._floatEnv.high * 0.65
+    );
+    const soundDrive = Math.max(rawSoundDrive, envSoundDrive);
     const windDrive = Math.min(1.85, soundDrive * 0.72 + (wnd.speed || 0) * 0.65);
     const prevSoundDrive = this._prevFloatDrive || 0;
     const prevWindDrive = this._prevWindDrive || 0;
@@ -858,15 +888,15 @@ export class SplatEngine {
     const mtnEdgeActive =
       this.gpuFloatSupported &&
       (this.mtnEdgeAmt > 0.001 || prevMtnEdgeAmt > 0.001) &&
-      (windDrive > 0.018 || prevWindDrive > 0.018);
+      (windDrive > 0.012 || prevWindDrive > 0.012);
     const overlookActive = this.overlookAmt > 0.015;
     const closeupActive = this.closeupAmt > 0.015;
     const modifierNeeded = floatActive || mtnEdgeActive || overlookActive || closeupActive;
     const soundMovedSplats =
       (floatActive &&
-        (soundDrive > 0.015 || prevSoundDrive > 0.015 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.002)) ||
+        (soundDrive > 0.006 || prevSoundDrive > 0.006 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.002)) ||
       (mtnEdgeActive &&
-        (windDrive > 0.018 || prevWindDrive > 0.018 || Math.abs(this.mtnEdgeAmt - prevMtnEdgeAmt) > 0.002));
+        (windDrive > 0.012 || prevWindDrive > 0.012 || Math.abs(this.mtnEdgeAmt - prevMtnEdgeAmt) > 0.002));
 
     const staticGenInterval = this.isSoftwareWebGL ? 240 : 60;
     const overlookDelta = Math.abs(this.overlookAmt - this._appliedOverlookAmt);
@@ -889,15 +919,19 @@ export class SplatEngine {
         this._syncMeshFloatModifiers(true);
       }
       if (floatActive || mtnEdgeActive) {
-        this._floatClock += dt * (1.0 + (snd.level || 0) * 1.2 + (wnd.speed || 0) * 0.65);
+        // 脫離瞬間加快相位擺盪帶出迸散動能，回聚過程則大幅放慢相位讓粒子徐徐收斂歸位
+        const clockSpeed = isDetaching
+          ? 2.4 + tgtLvl * 2.6 + (wnd.speed || 0) * 0.65
+          : 0.24 + this._floatEnv.lvl * 0.34 + (wnd.speed || 0) * 0.48;
+        this._floatClock += dt * clockSpeed;
       }
       const soundOn = floatActive || mtnEdgeActive;
       const syncUniforms = (u) => {
         u.amt.value = floatActive ? this.particleFloatAmt : 0;
         u.mtnEdge.value = mtnEdgeActive ? this.mtnEdgeAmt : 0;
-        u.lvl.value = soundOn ? snd.level || 0 : 0;
-        u.bass.value = soundOn ? snd.bass || 0 : 0;
-        u.high.value = soundOn ? snd.high || 0 : 0;
+        u.lvl.value = soundOn ? this._floatEnv.lvl : 0;
+        u.bass.value = soundOn ? this._floatEnv.bass : 0;
+        u.high.value = soundOn ? this._floatEnv.high : 0;
         u.t.value = this._floatClock;
         u.windX.value = mtnEdgeActive ? wnd.vx || 0 : 0;
         u.windY.value = mtnEdgeActive ? wnd.vy || 0 : 0;

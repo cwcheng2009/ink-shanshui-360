@@ -181,19 +181,33 @@ export class InkAtmosphere {
       wakeTimer: 0,
     };
 
-    // 聲動墨塵浮粒（140 顆多層次松煙墨粒、宣白微光與極淡桃紅花塵，隨 24 段頻譜浮升盤旋）
+    // 聲動墨塵浮粒（140 顆多層次松煙墨粒、宣白微光與極淡桃紅花塵：遇聲高速彈射脫離，靜時緩速回聚歸位）
     this.soundMotesEnabled = false;
     this.soundMotesFade = 0;
-    this.soundMotes = Array.from({ length: 140 }, (_, i) => ({
-      x: Math.random(),
-      y: Math.random(),
-      depth: 0.35 + (i / 140) * 0.65,
-      size: 1.5 + Math.random() * 3.4,
-      phase: Math.random() * Math.PI * 2,
-      bandIdx: i % 24,
-      baseSpeedY: 0.018 + Math.random() * 0.03,
-      tone: i % 7 === 0 ? 'blossom' : i % 3 === 0 ? 'light' : 'ink',
-    }));
+    this.soundMotes = Array.from({ length: 140 }, (_, i) => {
+      const homeX = Math.random();
+      const homeY = 0.14 + Math.random() * 0.72;
+      return {
+        homeX,
+        homeY,
+        x: homeX,
+        y: homeY,
+        ox: 0,
+        oy: 0,
+        vx: 0,
+        vy: 0,
+        energy: 0,
+        burstAngle: -Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.45,
+        detachSpeed: 0.30 + Math.random() * 0.44,
+        coalesceRate: 0.58 + Math.random() * 0.44,
+        depth: 0.35 + (i / 140) * 0.65,
+        size: 1.5 + Math.random() * 3.3,
+        phase: Math.random() * Math.PI * 2,
+        bandIdx: i % 24,
+        baseSpeedY: 0.018 + Math.random() * 0.03,
+        tone: i % 7 === 0 ? 'blossom' : i % 3 === 0 ? 'light' : 'ink',
+      };
+    });
 
     // 「聆風」遠山山脊邊緣飄散水墨微粒（120 顆輕量墨點，沿遠山稜線隨風斜吹飄散，與 GPU 遠山點雲邊緣擾動相輔相成，手機與一般電腦皆 60fps！）
     this.mountainEdgeMotes = Array.from({ length: 120 }, (_, i) => {
@@ -425,10 +439,11 @@ export class InkAtmosphere {
       m.returnStartX = clamp(m.x, 0.16, 0.84);
       m.returnStartY = clamp(m.y, 0.16, 0.56);
       m.loopDir = m.returnStartX >= 0.5 ? -1 : 1;
+      const isPortrait = this.w < this.h;
       m.loopCx = 0.5;
       m.loopCy = 0.315;
-      m.loopRx = 0.205;
-      m.loopRy = 0.105;
+      m.loopRx = isPortrait ? 0.165 : 0.205;
+      m.loopRy = isPortrait ? 0.095 : 0.105;
       m.returnPlunged = false;
       m.returnMorphSpawned = false;
       m.loopProgress = 0;
@@ -774,6 +789,9 @@ export class InkAtmosphere {
         this.myth.phase === 'sea_voyage' ||
         this.myth.phase === 'return_shore'
       ) {
+        if (this.myth.phase === 'return_shore' && this.myth.t >= 6.45) {
+          this._drawKun(ctx, w, h, this.myth.t < 7.95);
+        }
         this._drawMorphParticles(ctx, w, h, dt);
         this._drawPengAndSplashes(ctx, w, h, dt, false);
       }
@@ -862,7 +880,8 @@ export class InkAtmosphere {
   }
 
   /**
-   * 聲動墨塵浮粒：開啟「浮粒」開關時，78 顆松煙墨點與宣白微粒隨 24 段頻譜浮升、擺盪與呼吸。
+   * 聲動墨塵浮粒：開啟「聲擾」時，140 顆墨粒於遇聲瞬間高速脫離迸散，
+   * 音量回落時則大幅放緩速度、帶著輕柔旋韻緩緩凝聚歸位。
    */
   _drawSoundMotes(ctx, w, h, dt, yawDelta, snd) {
     const target = this.soundMotesEnabled ? 1 : 0;
@@ -875,31 +894,86 @@ export class InkAtmosphere {
 
     ctx.save();
     for (const m of this.soundMotes) {
+      // 錨點隨 360° 視角水平平移，使粒子脫離與回聚皆緊扣畫面山水
+      m.homeX -= yawDelta * 0.0028 * m.depth;
+      if (m.homeX < -0.05) m.homeX += 1.1;
+      if (m.homeX > 1.05) m.homeX -= 1.1;
+
       const band = spec ? spec[m.bandIdx] : snd.level * 0.5;
-      const lift = m.baseSpeedY * (0.65 + snd.level * 2.4 + snd.bass * 1.8 + band * 2.2) * m.depth;
-      const swirlX =
-        Math.sin(this.time * (1.1 + snd.mid * 2.6) + m.phase) *
-        (0.012 + snd.high * 0.032 + band * 0.025) *
-        m.depth;
+      const rawStim = clamp((snd.level || 0) * 0.88 + band * 0.82 + (snd.peak || 0) * 0.78, 0, 1.6);
+      const rising = Math.max(0, rawStim - m.energy);
 
-      m.y -= lift * dt;
-      m.x += swirlX * dt - yawDelta * 0.0028 * m.depth;
+      // 非對稱能量包絡：受聲瞬間急速爬升（24/s），安靜時緩慢衰減（0.68/s）
+      const envRate = rawStim > m.energy ? 24.0 : 0.68;
+      m.energy += (rawStim - m.energy) * (1 - Math.exp(-dt * envRate));
+      if (m.energy < 0.002 && rawStim < 0.002) m.energy = 0;
 
-      if (m.y < -0.06) {
-        m.y = 1.05;
-        m.x = Math.random();
+      // 1) 脫離階段：遇聲浪／峰衝擊時給予高速向外與向上彈射初速
+      const burstAng = m.burstAngle + Math.sin(this.time * 2.1 + m.phase) * 0.52;
+      if (rising > 0.01 || (rawStim > 0.14 && rawStim >= m.energy * 0.86)) {
+        const kick = (rising * 2.1 + Math.max(0, rawStim - 0.12) * dt * 2.8) * m.detachSpeed * m.depth;
+        m.vx += Math.cos(burstAng) * kick;
+        m.vy += Math.sin(burstAng) * kick - (snd.bass || 0) * dt * 0.16 * m.depth;
       }
-      if (m.x < -0.05) m.x += 1.1;
-      if (m.x > 1.05) m.x -= 1.1;
+
+      // 黏滯阻尼：高速迸散時略低阻尼維持俐落射出，回聚時阻尼增強平滑減速
+      const isCoalescing = rawStim < m.energy * 0.84;
+      const damp = Math.exp(-dt * (isCoalescing ? 4.8 : 2.5));
+      m.vx *= damp;
+      m.vy *= damp;
+
+      m.ox += m.vx * dt;
+      m.oy += m.vy * dt;
+
+      // 2) 凝聚階段：音量消退時速度明顯放緩，越近原位越輕緩地徐徐旋繞歸位
+      const distBefore = Math.hypot(m.ox, m.oy);
+      if (distBefore > 0.25) {
+        const cap = 0.25 / distBefore;
+        m.ox *= cap;
+        m.oy *= cap;
+      }
+      if (distBefore > 0.0005) {
+        const slowFactor = isCoalescing
+          ? m.coalesceRate * (0.42 + 0.44 * Math.min(1, distBefore * 4.5))
+          : 0.22;
+        const pull = 1 - Math.exp(-dt * slowFactor);
+        m.ox -= m.ox * pull;
+        m.oy -= m.oy * pull;
+
+        // 緩速回聚時加入極柔和的微弧旋繞，呈現墨塵徐徐凝合之韻味
+        if (isCoalescing) {
+          const swirlAng = dt * 0.36 * (m.phase > Math.PI ? 1 : -1);
+          const cs = Math.cos(swirlAng);
+          const sn = Math.sin(swirlAng);
+          const nx = m.ox * cs - m.oy * sn;
+          const ny = m.ox * sn + m.oy * cs;
+          m.ox = nx;
+          m.oy = ny;
+        }
+      }
+
+      const dist = Math.hypot(m.ox, m.oy);
+      if (dist < 0.0008 && m.energy < 0.01) {
+        m.ox = 0;
+        m.oy = 0;
+        m.vx = 0;
+        m.vy = 0;
+      }
+
+      m.x = m.homeX + m.ox;
+      m.y = m.homeY + m.oy;
+      if (m.x < -0.05 || m.x > 1.05 || m.y < -0.05 || m.y > 1.05) continue;
 
       const px = m.x * w;
       const py = m.y * h;
-      const r = m.size * m.depth * (0.58 + band * 0.65 + snd.bass * 0.32);
-      const envY = Math.sin(clamp(m.y, 0, 1) * Math.PI);
-      const soundGate = clamp(snd.level * 2.4 + band * 1.4, 0, 1);
-      const a = clamp((0.04 + band * 0.56 + snd.level * 0.38) * soundGate * envY * this.soundMotesFade, 0, 0.78);
+      const speed = Math.hypot(m.vx, m.vy);
+      const dispGate = clamp(dist * 9.0, 0, 1);
+      const visGate = clamp(Math.max(m.energy * 1.45, dispGate), 0, 1);
+      const envY = Math.sin(clamp(m.y, 0.02, 0.98) * Math.PI);
+      const a = clamp((0.05 + m.energy * 0.50 + dispGate * 0.34) * visGate * envY * this.soundMotesFade, 0, 0.80);
       if (a < 0.015) continue;
 
+      const r = m.size * m.depth * (0.56 + m.energy * 0.45 + dispGate * 0.24);
       const rgb =
         m.tone === 'light'
           ? `${Math.min(255, mr + 22)},${Math.min(255, mg + 22)},${Math.min(255, mb + 22)}`
@@ -908,16 +982,16 @@ export class InkAtmosphere {
             : `${ir},${ig},${ib}`;
       const col = `rgba(${rgb},${(m.tone === 'ink' ? a * 0.72 : a * 0.82).toFixed(3)})`;
 
-      // 極柔和漸淡的上升水墨氣流尾韻（無生硬線段感）
-      if (band > 0.3 || snd.level > 0.35) {
-        const tailLen = r * (2.6 + band * 4.2 + snd.bass * 2.4);
-        const tx = px - swirlX * 110;
-        const ty = py + tailLen;
+      // 高速脫離時繪製俐落流線尾韻，強化「迸散速度感」；緩速凝聚時不拉長尾跡，化為圓潤沉靜墨珠
+      if (speed > 0.055) {
+        const streakScale = Math.min(1.0, (speed - 0.055) * 4.2);
+        const tx = px - m.vx * w * 0.065;
+        const ty = py - m.vy * h * 0.065;
         const tg = ctx.createLinearGradient(px, py, tx, ty);
-        tg.addColorStop(0, `rgba(${rgb},${(a * 0.28).toFixed(3)})`);
+        tg.addColorStop(0, `rgba(${rgb},${(a * 0.34 * streakScale).toFixed(3)})`);
         tg.addColorStop(1, `rgba(${rgb},0)`);
         ctx.strokeStyle = tg;
-        ctx.lineWidth = Math.max(0.6, r * 0.55);
+        ctx.lineWidth = Math.max(0.65, r * 0.56);
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(px, py);
@@ -2180,7 +2254,7 @@ export class InkAtmosphere {
     if (extrasOnly) return;
 
     const fadeIn = m.phase === 'morph' ? clamp((m.t - 0.95) / 0.92, 0, 1) : 1;
-    const fadeOut = m.phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 1.7) / 0.9, 0, 1) : 1;
+    const fadeOut = m.phase === 'return_shore' ? clamp(1 - Math.max(0, m.t - 4.3) / 1.4, 0, 1) : 1;
     const alpha = m.phase === 'kun' || m.phase === 'breach' ? 0 : fadeIn * fadeOut;
     if (alpha <= 0.01) return;
 

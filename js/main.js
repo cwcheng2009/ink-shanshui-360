@@ -1,10 +1,10 @@
 // 煙雨水鄉 360° 網頁水墨遊歷主控器（支援「畫卷模式」安全深廣推拉 ＋「自由入景」深度步入山水）
-import { SplatEngine } from './splatEngine.js';
-import { AudioEngine } from './audioEngine.js';
-import { InkAtmosphere, SEASONS } from './inkAtmosphere.js';
-import { InkFluidShader } from './inkFluidShader.js';
-import { KunPeng3D } from './kunPeng3D.js';
-import { clamp, normalizeCompassAngle, shortestAngleDelta } from './camera.js';
+import { SplatEngine } from './splatEngine.js?v=20261230b';
+import { AudioEngine } from './audioEngine.js?v=20261230b';
+import { InkAtmosphere, SEASONS } from './inkAtmosphere.js?v=20261230b';
+import { InkFluidShader } from './inkFluidShader.js?v=20261230b';
+import { KunPeng3D } from './kunPeng3D.js?v=20261230b';
+import { clamp, normalizeCompassAngle, shortestAngleDelta } from './camera.js?v=20261230b';
 
 const params = new URLSearchParams(location.search);
 const isFull360 = params.get('scene') !== 'single';
