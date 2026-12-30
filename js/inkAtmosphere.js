@@ -85,6 +85,10 @@ const _camRight = new THREE.Vector3();
 
 const lerp = (a, b, t) => a + (b - a) * t;
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / Math.max(1e-5, e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 
 export class InkAtmosphere {
   constructor(canvas) {
@@ -382,7 +386,11 @@ export class InkAtmosphere {
       t: this.myth.t,
       x: this.myth.x,
       y: this.myth.y,
+      vx: this.myth.vx || 0,
+      vy: this.myth.vy || 0,
       dir: this.myth.dir,
+      loopDir: this.myth.loopDir || this.myth.dir || 1,
+      loopProgress: this.myth.loopProgress || 0,
       facing: this.myth.facing,
       depthZ: this.myth.depthZ,
       pitch: this.myth.pitch,
@@ -420,7 +428,7 @@ export class InkAtmosphere {
   }
 
   /**
-   * 喚起「巨鯤破水躍空 → 墨粒幻化為大鵬 → 飛出山水進入延伸大海」；若已置身滄海，則觸發大鵬低空掠海擊水。
+   * 喚起「巨鯤破水躍空 → 空中緩繞一圈邊顆粒化邊化為大鵬 → 飛出山水進入延伸大海」；若已置身滄海，則觸發大鵬低空掠海擊水。
    */
   summonKunPeng(fromX = null) {
     this.creaturesEnabled = true;
@@ -442,23 +450,33 @@ export class InkAtmosphere {
     }
     m.phase = 'breach';
     m.t = 0;
-    const startX = fromX !== null ? clamp(fromX, 0.22, 0.78) : clamp(m.x, 0.24, 0.76);
+    const startX = fromX !== null ? clamp(fromX, 0.24, 0.76) : clamp(m.x, 0.26, 0.74);
     m.x = startX;
-    m.y = 0.78;
+    m.y = 0.785;
+    m.vx = 0;
+    m.vy = 0;
     m.depthZ = 0.92;
     m.breachStartX = startX;
-    m.dir = startX < 0.5 ? 1 : -1;
-    m.facing = m.dir;
-    m.breachApexX = clamp(startX + m.dir * 0.22, 0.26, 0.74);
-    m.pitch = -0.65;
+    const loopDir = startX <= 0.52 ? 1 : -1;
+    m.dir = loopDir;
+    m.loopDir = loopDir;
+    m.loopProgress = 0;
+    m.facing = loopDir;
+    // 空中 360° 緩繞橢圓中心與起點（略收半徑，確保巨鯤與展翼大鵬全程 100% 落在畫幅留白內、絕不裁切邊緣！）
+    m.loopCx = 0.5;
+    m.loopCy = 0.375;
+    m.loopRx = 0.195;
+    m.loopRy = 0.108;
+    m.breachApexX = m.loopCx + loopDir * m.loopRx;
+    m.pitch = -0.18;
     m.splashes = [];
     m.morphParticles = [];
     m.trail = [];
 
     // 破水瞬間於江面激起巨大同心墨漪與沖天水花
-    this.addWaterRipple(m.x * this.w, this.h * 0.71, 1.85);
-    this.addWaterRipple(m.x * this.w + m.dir * 26, this.h * 0.73, 1.25);
-    this._spawnInkSplashes(m.x * this.w, this.h * 0.69, 28);
+    this.addWaterRipple(m.x * this.w, this.h * 0.72, 1.85);
+    this.addWaterRipple(m.x * this.w + loopDir * 28, this.h * 0.74, 1.25);
+    this._spawnInkSplashes(m.x * this.w, this.h * 0.70, 28);
     return 'transform';
   }
 
@@ -1463,27 +1481,52 @@ export class InkAtmosphere {
         this.addWaterRipple(m.x * this.w, m.y * this.h, 0.72);
       }
     } else if (m.phase === 'breach') {
-      // 第二幕：破水躍空（巨鯤沿高拋弧線騰空躍出水面，持續 1.35 秒）
-      const dur = 1.35;
+      // 第二幕：蓄力破水躍空（先微沉甩尾蓄力，再沿優雅三次貝茲弧線騰空切入高空緩繞圓環，持續 1.70 秒）
+      const dur = 1.70;
       const p = clamp(m.t / dur, 0, 1);
       const prevX = m.x;
       const prevY = m.y;
 
-      const easeOut = Math.sin(p * Math.PI * 0.5);
-      m.x = lerp(m.breachStartX, m.breachApexX, p) - yawDelta * 0.0018;
+      const loopDir = m.loopDir || m.dir || 1;
+      const cx = (m.loopCx ?? 0.5) - yawDelta * 0.0018;
+      m.loopCx = cx;
       m.breachStartX -= yawDelta * 0.0018;
-      m.breachApexX -= yawDelta * 0.0018;
-      m.y = lerp(0.78, 0.35, easeOut) - Math.sin(p * Math.PI) * 0.045;
+      const cy = m.loopCy ?? 0.375;
+      const rx = m.loopRx ?? 0.195;
+      const entryX = cx + loopDir * rx;
 
-      const dx = (m.x - prevX) * this.w;
-      const dy = (m.y - prevY) * this.h;
-      if (Math.hypot(dx, dy) > 0.2) {
-        const targetPitch = Math.atan2(dy, Math.abs(dx) + 0.01);
-        m.pitch += (clamp(targetPitch, -0.95, 0.25) - m.pitch) * (1 - Math.exp(-dt * 12));
+      // 三次貝茲躍水弧線：P0(水下) → P1(微沉甩尾蓄力) → P2(破水斜衝入弧) → P3(無縫切入空中緩繞圓環起點)
+      const u = p * p * (3 - 2 * p) * 0.35 + p * 0.65;
+      const omt = 1 - u;
+      const p0x = m.breachStartX;
+      const p0y = 0.785;
+      const p1x = lerp(p0x, entryX, 0.48);
+      const p1y = 0.835;
+      const p2x = entryX + loopDir * 0.035;
+      const p2y = 0.55;
+      const p3x = entryX;
+      const p3y = cy;
+
+      m.x = omt * omt * omt * p0x + 3 * omt * omt * u * p1x + 3 * omt * u * u * p2x + u * u * u * p3x;
+      m.y = omt * omt * omt * p0y + 3 * omt * omt * u * p1y + 3 * omt * u * u * p2y + u * u * u * p3y;
+      m.depthZ = lerp(0.92, 1.02, Math.sin(p * Math.PI * 0.65));
+      m.loopProgress = 0;
+
+      const dx = (m.x - prevX) / Math.max(0.008, dt);
+      const dy = (m.y - prevY) / Math.max(0.008, dt);
+      m.vx = dx;
+      m.vy = dy;
+      if (Math.hypot(dx * this.w, dy * this.h) > 8) {
+        const targetPitch = Math.atan2(dy * this.h, Math.abs(dx * this.w) + 12);
+        m.pitch += (clamp(targetPitch, -0.95, 0.35) - m.pitch) * (1 - Math.exp(-dt * 9));
       }
 
-      // 躍空沿途甩落大量水珠與飛墨
-      if (Math.random() < dt * 26) {
+      // 破水瞬間（y 剛越過水線）加碼一道清亮水花，躍空沿途甩落晶瑩水珠與飛墨
+      if (prevY >= 0.67 && m.y < 0.67) {
+        this.addWaterRipple(m.x * this.w, this.h * 0.70, 1.45);
+        this._spawnInkSplashes(m.x * this.w, this.h * 0.68, 16);
+      }
+      if (p > 0.18 && Math.random() < dt * 24) {
         const tailPt = m.lastSpine[Math.min(12, m.lastSpine.length - 1)] || {
           x: m.x * this.w,
           y: m.y * this.h,
@@ -1492,22 +1535,59 @@ export class InkAtmosphere {
       }
 
       if (p >= 1) {
-        // 抵達高空頂點：從巨鯤全身輪廓採樣 180 顆水墨粒子，啟動幻化漩渦
+        // 無縫切入高空緩繞一圈：從巨鯤全身輪廓採樣水墨粒子，邊緩繞邊顆粒化為大鵬！
         this._spawnMorphParticles(this.w, this.h);
         m.phase = 'morph';
         m.t = 0;
+        m.loopProgress = 0;
       }
     } else if (m.phase === 'morph') {
-      // 第三幕：四幕粒子凝聚幻化（巨鯤崩解化粒 → 流墨匯聚 → 2,800 顆粒子凝鵬成形 → 實羽有機結晶，持續 4.4 秒）
-      const dur = 4.4;
+      // 第三幕：空中緩繞一整圈（360°）並同步「邊顆粒化、邊轉變成大鵬」（持續 6.2 秒）
+      const dur = 6.2;
       const p = clamp(m.t / dur, 0, 1);
-      m.x += m.dir * 0.018 * dt - yawDelta * 0.0015;
-      m.y = 0.35 - Math.sin(p * Math.PI * 0.5) * 0.055 + Math.sin(this.time * 1.6) * 0.007;
-      m.depthZ = lerp(0.92, 0.98, p);
-      m.pitch += (-0.08 - m.pitch) * (1 - Math.exp(-dt * 4));
+      const prevX = m.x;
+      const prevY = m.y;
+
+      const loopDir = m.loopDir || 1;
+      const cx = (m.loopCx ?? 0.5) - yawDelta * 0.0014;
+      m.loopCx = cx;
+      const cy = m.loopCy ?? 0.375;
+      const rx = m.loopRx ?? 0.195;
+      const ry = m.loopRy ?? 0.108;
+
+      // 優雅柔和的 360° 空中緩繞角速度（入環順暢、高空微舒緩、下掠蓄勢、末段微收圓心展翼出海）
+      const theta = (p + 0.03 * Math.sin(p * Math.PI * 2)) * Math.PI * 2;
+      const endSpiral = smoothstep(0.84, 1.0, p);
+      const curRx = lerp(rx, rx * 0.58, endSpiral);
+      const curRy = lerp(ry, ry * 0.72, endSpiral);
+
+      m.x = cx + loopDir * curRx * Math.cos(theta);
+      m.y = cy - curRy * Math.sin(theta) - endSpiral * 0.035;
+      // 繞至高空遠山側時景深微退、掠過前方中空時微近，展現真正 3D 立體盤旋縱深！
+      m.depthZ = 0.96 - Math.sin(theta) * 0.18 + Math.cos(theta) * 0.06;
+      m.loopProgress = p;
+
+      const dx = (m.x - prevX) / Math.max(0.008, dt);
+      const dy = (m.y - prevY) / Math.max(0.008, dt);
+      m.vx = dx;
+      m.vy = dy;
+      if (Math.abs(dx) > 0.015) {
+        m.dir = dx > 0 ? 1 : -1;
+      }
+      if (Math.hypot(dx * this.w, dy * this.h) > 6) {
+        const targetPitch = Math.atan2(dy * this.h, Math.abs(dx * this.w) + 18);
+        m.pitch += (clamp(targetPitch, -0.58, 0.45) - m.pitch) * (1 - Math.exp(-dt * 6));
+      }
+
+      // 沿著 360° 緩繞軌跡輕灑細膩飛墨與桃紅羽塵，強化空中繞行粒子流線感
+      if (p < 0.42 && Math.random() < dt * 11) {
+        this._spawnInkSplashes(m.x * this.w, m.y * this.h, 1);
+      } else if (p > 0.55) {
+        this._emitPengFeathers(dt, 9);
+      }
 
       if (p >= 1) {
-        // 化鵬完成：立即振翅飛出山水領域，展開延伸的北冥大海！
+        // 緩繞一圈且化鵬完成：順勢振翅飛出山水領域，展開延伸的北冥大海！
         m.phase = 'soar_out';
         m.t = 0;
         m.trail = [];
@@ -1879,7 +1959,7 @@ export class InkAtmosphere {
     const flapPhase = this.time * 2.9;
     const rot = -0.05 + Math.sin(flapPhase) * 0.04;
 
-    const morphProgress = m.phase === 'morph' ? clamp(m.t / 4.4, 0, 1) : 1;
+    const morphProgress = m.phase === 'morph' ? clamp(m.t / 6.2, 0, 1) : 1;
     // 化鵬進入飛出大海階段後，剩餘粒子在 1.4 秒內優雅融進羽翼與長風裡
     const postFade = m.phase !== 'morph' ? clamp(1 - m.t / 1.4, 0, 1) : 1;
     if (postFade <= 0.01) {
