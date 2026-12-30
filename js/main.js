@@ -233,18 +233,20 @@ function setFreeWalk(enabled, silent = false) {
 
 async function setParticleFloatMode(enabled, silent = false) {
   particleFloat = Boolean(enabled);
-  engine.setParticleFloat(particleFloat);
-  atmosphere.setSoundMotesEnabled(particleFloat);
   btnParticles.classList.toggle('active', particleFloat);
   btnParticles.setAttribute('aria-pressed', String(particleFloat));
 
   if (particleFloat) {
     let micReady = audio.micActive;
     if (!micReady && !silent) {
+      // 先完成麥克風裝置初始化，再掛載 GPU 顆粒著色器，避免硬體開麥與著色器編譯同幀撞擊造成爆音
       const res = await audio.enableMic();
       micReady = Boolean(res.active);
       btnMic.classList.toggle('mic-live', micReady);
     }
+    if (!particleFloat) return;
+    engine.setParticleFloat(true);
+    atmosphere.setSoundMotesEnabled(true);
     if (!silent) {
       showToast(
         micReady
@@ -253,8 +255,12 @@ async function setParticleFloatMode(enabled, silent = false) {
         4200
       );
     }
-  } else if (!silent) {
-    showToast('已關閉山水聲擾・山巒建築回復靜謐清晰');
+  } else {
+    engine.setParticleFloat(false);
+    atmosphere.setSoundMotesEnabled(false);
+    if (!silent) {
+      showToast('已關閉山水聲擾・山巒建築回復靜謐清晰');
+    }
   }
 }
 

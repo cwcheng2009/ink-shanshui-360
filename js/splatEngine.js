@@ -317,7 +317,13 @@ export class SplatEngine {
         const mesh = layer.meshes[k];
         mesh.objectModifier = attach ? this._createSoundFloatModifier(layer.floatUniforms) : undefined;
         mesh.updateGenerator();
-        mesh.updateVersion();
+        // 僅立刻重建當前畫面可見段落，隱藏段落標記待旋轉進入視野再延遲重建，避免開啟「聲擾」瞬間卡頓並干擾音訊緩衝！
+        if (mesh.visible) {
+          mesh.updateVersion();
+          mesh._needsModVersion = false;
+        } else {
+          mesh._needsModVersion = true;
+        }
       }
     }
     if (this.boatLayer?.floatUniforms) {
@@ -328,7 +334,12 @@ export class SplatEngine {
             ? this._createSoundFloatModifier(this.boatLayer.floatUniforms)
             : undefined;
           inst.mesh.updateGenerator();
-          inst.mesh.updateVersion();
+          if (inst.pivot.visible) {
+            inst.mesh.updateVersion();
+            inst.mesh._needsModVersion = false;
+          } else {
+            inst.mesh._needsModVersion = true;
+          }
         }
       }
     }
@@ -847,15 +858,15 @@ export class SplatEngine {
     const mtnEdgeActive =
       this.gpuFloatSupported &&
       (this.mtnEdgeAmt > 0.001 || prevMtnEdgeAmt > 0.001) &&
-      (windDrive > 0.012 || prevWindDrive > 0.012);
+      (windDrive > 0.018 || prevWindDrive > 0.018);
     const overlookActive = this.overlookAmt > 0.015;
     const closeupActive = this.closeupAmt > 0.015;
     const modifierNeeded = floatActive || mtnEdgeActive || overlookActive || closeupActive;
     const soundMovedSplats =
       (floatActive &&
-        (soundDrive > 0.006 || prevSoundDrive > 0.006 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.001)) ||
+        (soundDrive > 0.015 || prevSoundDrive > 0.015 || Math.abs(this.particleFloatAmt - prevFloatAmt) > 0.002)) ||
       (mtnEdgeActive &&
-        (windDrive > 0.012 || prevWindDrive > 0.012 || Math.abs(this.mtnEdgeAmt - prevMtnEdgeAmt) > 0.001));
+        (windDrive > 0.018 || prevWindDrive > 0.018 || Math.abs(this.mtnEdgeAmt - prevMtnEdgeAmt) > 0.002));
 
     const staticGenInterval = this.isSoftwareWebGL ? 240 : 60;
     const overlookDelta = Math.abs(this.overlookAmt - this._appliedOverlookAmt);
@@ -927,7 +938,12 @@ export class SplatEngine {
       w !== this._lastState.w ||
       h !== this._lastState.h;
 
-    const floatGenInterval = this._lastRenderMs > 32 ? Math.min(220, this._lastRenderMs * 3.0) : 0;
+    // 音訊友善節流：避免「聲擾」以 60Hz 滿載重排 24 萬顆點雲而搶佔系統音訊與 WASM 執行緒造成逼逼播播爆音！
+    const baseFloatInterval = this.isMobile ? 90 : 55;
+    const floatGenInterval = Math.max(
+      baseFloatInterval,
+      this._lastRenderMs > 20 ? Math.min(240, this._lastRenderMs * 2.8) : 0
+    );
     const dueFloatGen =
       soundMovedSplats &&
       this._modifiersAttached &&
@@ -977,8 +993,9 @@ export class SplatEngine {
         for (const k in l.meshes) {
           const isVis = Number(k) === v.segment;
           l.meshes[k].visible = isVis;
-          if (isVis && dueSplatGen) {
+          if (isVis && (dueSplatGen || l.meshes[k]._needsModVersion)) {
             l.meshes[k].updateVersion();
+            l.meshes[k]._needsModVersion = false;
           }
         }
 
@@ -1043,8 +1060,9 @@ export class SplatEngine {
           if (inst) {
             const isVis = b === activeBoat && inst.ready;
             inst.pivot.visible = isVis;
-            if (isVis && dueFloatGen) {
+            if (isVis && (dueFloatGen || inst.mesh._needsModVersion)) {
               inst.mesh.updateVersion();
+              inst.mesh._needsModVersion = false;
             }
           }
         }

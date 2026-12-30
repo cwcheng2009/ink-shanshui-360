@@ -1,24 +1,42 @@
-// 背景音樂無縫循環（218 秒交叉淡接）＋ 雙聲源（配樂／麥克風「聆風」）即時頻譜聲學分析引擎
+// 背景音樂無縫循環（218 秒交叉淡接，獨立原生硬體管線避免雜訊）＋ 麥克風「聆風」獨立音訊上下文頻譜分析引擎
 const CROSSFADE_AT = 218.0; // bgm.m4a 全長 230 秒，約 221 秒起無聲，於 218 秒起淡入開頭
 const CROSSFADE_DUR = 3.2;
 const TARGET_VOLUME = 0.82;
 
 const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 
+// iOS Safari 的 HTMLAudioElement.volume 為唯讀屬性，僅 iOS 使用獨立 playback-hint AudioContext 控制配樂淡入淡出；
+// 桌機（macOS/Windows/Linux）與 Android 一律走原生硬體 <audio> 播放，完全不受 WebGL 重載或開啟麥克風干擾而產生爆音！
+const IS_IOS =
+  typeof navigator !== 'undefined' &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
 export class AudioEngine {
   constructor(bgmUrl = './assets/audio/bgm.m4a') {
     this.bgmUrl = bgmUrl;
-    this.ctx = null;
-    this.masterGain = null;
-    this.bgmAnalyser = null;
-    this.bgmFreqData = null;
+    // 嚴格隔離配樂與麥克風的 AudioContext：絕不共用同一個上下文，杜絕雙工時鐘漂移與逼逼播播爆音！
+    this.bgmCtx = null;
+    this.bgmMasterGain = null;
+    this.useNativeBgmVolume = !IS_IOS;
+
     this.decks = [];
     this.activeIdx = 0;
     this.isCrossfading = false;
+    this.crossfadeElapsed = 0;
+    this.crossfadeDuration = CROSSFADE_DUR;
+    this.crossfadeFromIdx = 0;
+    this.crossfadeToIdx = 1;
     this.isStarted = false;
     this.isMuted = false;
 
-    // 麥克風收音狀態
+    // 原生 <audio> 平滑音量包絡（避免靜音切換與淡入淡出產生硬切爆點）
+    this.masterVol = 0;
+    this.masterVolTarget = 0;
+    this.masterVolRate = 1.8;
+
+    // 獨立麥克風收音狀態（專屬 playback 緩衝 AudioContext，關閉即釋放）
+    this.micCtx = null;
     this.micActive = false;
     this.micStream = null;
     this.micSource = null;
@@ -45,24 +63,36 @@ export class AudioEngine {
     this._testPulse = null;
   }
 
-  _ensureContext() {
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      this.ctx = new AudioCtx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0;
-
-      // 配樂即時頻譜分析節點（並聯接出，不影響音質）
-      this.bgmAnalyser = this.ctx.createAnalyser();
-      this.bgmAnalyser.fftSize = 256;
-      this.bgmAnalyser.smoothingTimeConstant = 0.76;
-      this.bgmFreqData = new Uint8Array(this.bgmAnalyser.frequencyBinCount);
-
-      this.masterGain.connect(this.bgmAnalyser);
-      this.masterGain.connect(this.ctx.destination);
+  _createAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    try {
+      // 使用 'playback' 較大音訊緩衝區，大幅降低 CPU/GPU 負載波動造成的爆音欠載
+      return new AudioCtx({ latencyHint: 'playback' });
+    } catch {
+      return new AudioCtx();
     }
-    if (this.ctx.state === 'suspended') {
-      return this.ctx.resume();
+  }
+
+  _ensureBgmContext() {
+    if (this.useNativeBgmVolume) return Promise.resolve();
+    if (!this.bgmCtx) {
+      this.bgmCtx = this._createAudioContext();
+      this.bgmMasterGain = this.bgmCtx.createGain();
+      this.bgmMasterGain.gain.value = 0;
+      this.bgmMasterGain.connect(this.bgmCtx.destination);
+    }
+    if (this.bgmCtx.state === 'suspended') {
+      return this.bgmCtx.resume();
+    }
+    return Promise.resolve();
+  }
+
+  _ensureMicContext() {
+    if (!this.micCtx || this.micCtx.state === 'closed') {
+      this.micCtx = this._createAudioContext();
+    }
+    if (this.micCtx.state === 'suspended') {
+      return this.micCtx.resume();
     }
     return Promise.resolve();
   }
@@ -75,13 +105,27 @@ export class AudioEngine {
       el.loop = false;
       el.playsInline = true;
 
-      const source = this.ctx.createMediaElementSource(el);
-      const gain = this.ctx.createGain();
-      gain.gain.value = i === 0 ? 1 : 0;
-      source.connect(gain);
-      gain.connect(this.masterGain);
+      if (this.useNativeBgmVolume) {
+        el.volume = 0;
+        this.decks.push({ el, source: null, gain: null, deckWeight: i === 0 ? 1 : 0 });
+      } else {
+        const source = this.bgmCtx.createMediaElementSource(el);
+        const gain = this.bgmCtx.createGain();
+        gain.gain.value = i === 0 ? 1 : 0;
+        source.connect(gain);
+        gain.connect(this.bgmMasterGain);
+        this.decks.push({ el, source, gain, deckWeight: i === 0 ? 1 : 0 });
+      }
+    }
+  }
 
-      this.decks.push({ el, source, gain });
+  _applyNativeDeckVolumes() {
+    if (!this.useNativeBgmVolume) return;
+    for (const d of this.decks) {
+      const v = clamp(this.masterVol * d.deckWeight, 0, 1);
+      if (Math.abs(d.el.volume - v) > 0.001) {
+        d.el.volume = v;
+      }
     }
   }
 
@@ -89,7 +133,7 @@ export class AudioEngine {
    * 須於使用者點擊「入畫」手勢內呼叫，以符合手機與瀏覽器自動播放規範。
    */
   async startBgm() {
-    await this._ensureContext();
+    await this._ensureBgmContext();
     this._initDecks();
 
     if (this.isStarted) {
@@ -101,12 +145,19 @@ export class AudioEngine {
     const standby = this.decks[1 - this.activeIdx];
 
     active.el.currentTime = 0;
-    active.gain.gain.setValueAtTime(1, this.ctx.currentTime);
-    standby.gain.gain.setValueAtTime(0, this.ctx.currentTime);
+    active.deckWeight = 1;
+    standby.deckWeight = 0;
+    if (!this.useNativeBgmVolume && this.bgmCtx) {
+      active.gain.gain.setValueAtTime(1, this.bgmCtx.currentTime);
+      standby.gain.gain.setValueAtTime(0, this.bgmCtx.currentTime);
+    } else {
+      active.el.volume = 0;
+      standby.el.volume = 0;
+    }
 
     try {
       await active.el.play();
-      // 預先在靜音增益下解鎖備用軌，確保 iOS Safari 在 218 秒交叉淡接時不會被攔截
+      // 預先在靜音下解鎖備用軌，確保手機瀏覽器在 218 秒交叉淡接時不會被攔截
       standby.el
         .play()
         .then(() => {
@@ -115,13 +166,16 @@ export class AudioEngine {
         })
         .catch(() => {});
 
-      const now = this.ctx.currentTime;
-      this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setValueAtTime(0.0001, now);
-      this.masterGain.gain.linearRampToValueAtTime(
-        this.isMuted ? 0 : TARGET_VOLUME,
-        now + 1.8
-      );
+      this.masterVol = 0;
+      this.masterVolTarget = this.isMuted ? 0 : TARGET_VOLUME;
+      this.masterVolRate = 1.8;
+
+      if (!this.useNativeBgmVolume && this.bgmCtx && this.bgmMasterGain) {
+        const now = this.bgmCtx.currentTime;
+        this.bgmMasterGain.gain.cancelScheduledValues(now);
+        this.bgmMasterGain.gain.setValueAtTime(0.0001, now);
+        this.bgmMasterGain.gain.linearRampToValueAtTime(this.masterVolTarget, now + 1.8);
+      }
       this.isStarted = true;
     } catch (err) {
       console.warn('背景音樂啟動受阻:', err);
@@ -130,18 +184,20 @@ export class AudioEngine {
 
   setMuted(muted) {
     this.isMuted = Boolean(muted);
-    if (!this.ctx || !this.masterGain) return this.isMuted;
+    this.masterVolTarget = this.isMuted ? 0 : TARGET_VOLUME;
+    this.masterVolRate = 0.35;
 
-    if (!this.isMuted && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.useNativeBgmVolume) {
+      return this.isMuted;
     }
-    const now = this.ctx.currentTime;
-    this.masterGain.gain.cancelScheduledValues(now);
-    this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
-    this.masterGain.gain.linearRampToValueAtTime(
-      this.isMuted ? 0 : TARGET_VOLUME,
-      now + 0.35
-    );
+    if (!this.bgmCtx || !this.bgmMasterGain) return this.isMuted;
+    if (!this.isMuted && this.bgmCtx.state === 'suspended') {
+      this.bgmCtx.resume().catch(() => {});
+    }
+    const now = this.bgmCtx.currentTime;
+    this.bgmMasterGain.gain.cancelScheduledValues(now);
+    this.bgmMasterGain.gain.setValueAtTime(this.bgmMasterGain.gain.value, now);
+    this.bgmMasterGain.gain.linearRampToValueAtTime(this.masterVolTarget, now + 0.35);
     return this.isMuted;
   }
 
@@ -163,7 +219,7 @@ export class AudioEngine {
   }
 
   /**
-   * 切換麥克風「聆風」模式（開啟瀏覽器硬體回音消除，避免喇叭配樂回授）。
+   * 切換麥克風「聆風」模式（獨立 AudioContext 隔離分析，絕不干擾配樂播放管線，並啟用回音消除避免喇叭配樂回授）。
    */
   async toggleMic() {
     if (this.micActive) {
@@ -179,21 +235,22 @@ export class AudioEngine {
     }
 
     try {
-      await this._ensureContext();
+      await this._ensureMicContext();
       this.micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: false,
+          channelCount: 1,
         },
         video: false,
       });
 
-      this.micSource = this.ctx.createMediaStreamSource(this.micStream);
-      this.micAnalyser = this.ctx.createAnalyser();
+      this.micSource = this.micCtx.createMediaStreamSource(this.micStream);
+      this.micAnalyser = this.micCtx.createAnalyser();
       this.micAnalyser.fftSize = 256;
       this.micAnalyser.smoothingTimeConstant = 0.68;
-      // 僅接至 AnalyserNode，不接往喇叭輸出，避免回授嘯叫
+      // 僅接至 AnalyserNode，絕不接往喇叭輸出，避免任何回授嘯叫或底噪
       this.micSource.connect(this.micAnalyser);
 
       this.micTimeData = new Float32Array(this.micAnalyser.fftSize);
@@ -206,6 +263,7 @@ export class AudioEngine {
       return { active: true };
     } catch (err) {
       console.warn('麥克風權限未允許:', err);
+      this.stopMic();
       const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
       return {
         active: false,
@@ -227,6 +285,10 @@ export class AudioEngine {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
     }
+    if (this.micCtx && this.micCtx.state !== 'closed') {
+      this.micCtx.close().catch(() => {});
+    }
+    this.micCtx = null;
     this.micAnalyser = null;
     this.micTimeData = null;
     this.micFreqData = null;
@@ -272,7 +334,35 @@ export class AudioEngine {
    * 每影格更新：維持背景配樂 218 秒無縫交叉淡接，但水波／煙霧／山水粒子擾動僅由麥克風聲音驅動（背景配樂絕不影響）。
    */
   update(dt, nowMs) {
-    // 1. 檢查配樂無縫交叉淡接（純背景音樂，不影響任何畫面擾動）
+    // 1. 驅動原生硬體 <audio> 平滑音量包絡與 218 秒無縫交叉淡接（完全不依賴 Web Audio，徹底杜絕爆音雜訊）
+    if (this.isStarted && this.useNativeBgmVolume && this.decks.length === 2) {
+      const rate = Math.max(0.05, this.masterVolRate || 0.35);
+      const step = (TARGET_VOLUME / rate) * dt;
+      if (Math.abs(this.masterVolTarget - this.masterVol) <= step) {
+        this.masterVol = this.masterVolTarget;
+      } else {
+        this.masterVol += Math.sign(this.masterVolTarget - this.masterVol) * step;
+      }
+
+      if (this.isCrossfading) {
+        this.crossfadeElapsed += dt;
+        const p = clamp(this.crossfadeElapsed / Math.max(0.1, this.crossfadeDuration), 0, 1);
+        const fromDeck = this.decks[this.crossfadeFromIdx];
+        const toDeck = this.decks[this.crossfadeToIdx];
+        fromDeck.deckWeight = 1 - p;
+        toDeck.deckWeight = p;
+        if (p >= 1) {
+          fromDeck.el.pause();
+          fromDeck.el.currentTime = 0;
+          fromDeck.deckWeight = 0;
+          toDeck.deckWeight = 1;
+          this.activeIdx = this.crossfadeToIdx;
+          this.isCrossfading = false;
+        }
+      }
+      this._applyNativeDeckVolumes();
+    }
+
     if (this.isStarted && this.decks.length === 2 && !this.isCrossfading) {
       const active = this.decks[this.activeIdx];
       const dur = active.el.duration;
@@ -396,7 +486,7 @@ export class AudioEngine {
   }
 
   _beginCrossfade(duration = CROSSFADE_DUR) {
-    if (!this.ctx) return;
+    if (this.decks.length < 2) return;
     this.isCrossfading = true;
 
     const fromIdx = this.activeIdx;
@@ -405,7 +495,23 @@ export class AudioEngine {
     const toDeck = this.decks[toIdx];
 
     toDeck.el.currentTime = 0;
-    const now = this.ctx.currentTime;
+
+    if (this.useNativeBgmVolume) {
+      this.crossfadeElapsed = 0;
+      this.crossfadeDuration = duration;
+      this.crossfadeFromIdx = fromIdx;
+      this.crossfadeToIdx = toIdx;
+      toDeck.deckWeight = 0;
+      toDeck.el.volume = 0;
+      toDeck.el.play().catch((err) => console.warn('交叉淡接播放失敗:', err));
+      return;
+    }
+
+    if (!this.bgmCtx) {
+      this.isCrossfading = false;
+      return;
+    }
+    const now = this.bgmCtx.currentTime;
 
     toDeck.gain.gain.cancelScheduledValues(now);
     toDeck.gain.gain.setValueAtTime(0, now);
